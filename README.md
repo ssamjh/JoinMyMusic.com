@@ -124,17 +124,15 @@ Spotify, go-librespot and Turnstile and uses a temporary SQLite database, so it 
 no network or other containers. `backend/api/tools/bench.py` reports endpoint latency
 percentiles, SQLite statements per request, event-loop lag, concurrent SSE streams
 and memory use. By default it runs the app in-process with seeded data; `--url` points
-it at a running server instead. From a virtual environment on the host (Windows
-shown; use `source .venv/bin/activate` elsewhere):
+it at a running server instead. Dependencies are managed with uv (`pyproject.toml`
+and `uv.lock`):
 
 ```bash
 cd backend/api
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python -m unittest discover -s tests -v
-python tools/bench.py --help
-python tools/bench.py --rows 100 --bans 100 --sse 50 --json bench.json
+uv sync
+uv run python -m unittest discover -s tests -v
+uv run python tools/bench.py --help
+uv run python tools/bench.py --rows 100 --bans 100 --sse 50 --json bench.json
 ```
 
 For API changes, also exercise the affected endpoint or SSE flow against a running

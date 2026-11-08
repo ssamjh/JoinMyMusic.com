@@ -112,9 +112,8 @@ API development:
 
 ```bash
 cd backend/api
-python -m venv .venv
-pip install -r requirements.txt
-uvicorn main:app --reload --host 0.0.0.0 --port 8080
+uv sync
+uv run uvicorn main:app --reload --host 0.0.0.0 --port 8080
 ```
 
 Containerized backend (both containers; x86-64 Docker host for `audio`):
@@ -141,7 +140,7 @@ python3 -m unittest discover -s tests -v
 
 - For frontend changes, run `npm run check` and `npm run build` from `frontend/`.
 - The API has a stdlib `unittest` suite in `backend/api/tests` (run
-  `python -m unittest discover -s tests -v` from `backend/api`); the benchmark is
+  `uv run python -m unittest discover -s tests -v` from `backend/api`); the benchmark is
   `backend/api/tools/bench.py`. For API changes, also verify imports/startup or run
   the service with suitable environment values, then exercise the affected
   endpoint or SSE flow.

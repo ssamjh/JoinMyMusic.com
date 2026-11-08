@@ -384,9 +384,11 @@ class PlaybackRouteTests(ApiTestCase):
         )
 
     def test_automate_route_persists(self):
+        hold = self.patch(main.librespot, "set_hold_at_end", support.mock.AsyncMock())
         resp = self.client.post("/admin/automate", json={"enabled": False}, headers=ADMIN)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"success": True, "automate": "false"})
+        hold.assert_awaited_once_with(True)
         self.assertEqual(
             self.client.get("/admin/settings", headers=ADMIN).json()["automate"], "false"
         )
@@ -416,7 +418,8 @@ class PlaybackRouteTests(ApiTestCase):
     def test_playing_state_from_poller(self):
         main.spotify_playing["value"] = True
         self.assertEqual(
-            self.client.get("/admin/playback", headers=ADMIN).json(), {"playing": True, "track": None}
+            self.client.get("/admin/playback", headers=ADMIN).json(),
+            {"playing": True, "track": None, "next": None},
         )
         main.spotify_playing["value"] = None
 
