@@ -151,7 +151,7 @@ Spotify Connect --> go-librespot --> supervisor --> Liquidsoap --> bridge --> pr
                     optional VBAN input and mic -------+          replaceable)               +--> optional PCM / VBAN output
 ```
 
-**Requirements:** an x86-64 (amd64) Docker host, because the image uses prebuilt amd64
+**Requirements:** an x86-64 (amd64) Docker host, because the image uses amd64-only VBAN
 binaries. You also need a Spotify Premium account and existing RTMP and Icecast
 servers. The RTMP server must accept audio-only FLV.
 
@@ -283,8 +283,10 @@ returns 409, and a replacement that does not take over returns 503.
 **Control API**
 
 go-librespot's API is published on the host at `127.0.0.1:3678`. It has no
-authentication, so keep that port mapping on loopback. See the
-[API spec](https://github.com/devgianlu/go-librespot/blob/v0.10.2/api-spec.yml).
+authentication, so keep that port mapping on loopback. The image builds go-librespot
+from a fork (`backend/audio/Dockerfile`) that adds `POST /player/hold_at_end`, which the
+API uses for Automate. The rest of the API is described in the
+[upstream API spec](https://github.com/devgianlu/go-librespot/blob/v0.10.3/api-spec.yml).
 
 ```sh
 curl http://127.0.0.1:3678/status

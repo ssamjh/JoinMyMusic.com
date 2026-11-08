@@ -1,20 +1,19 @@
 """Automate: whether playback carries on into the next song.
 
-With automate on, go-librespot plays through as usual. With it off, playback holds at the
-end of the song that is playing: a pause is issued shortly before the end (before the
-crossfade starts), so the next song never starts. Three layers back this up:
+With automate on, go-librespot plays through as usual. With it off, go-librespot holds each
+song at its true end (its hold_at_end setting): the next song is loaded paused at 0 and plays
+only when an admin presses Play. This module keeps that setting in step with automate:
 
-- The hold is timed from the song's position and duration, and the loop wakes for it.
-- go-librespot's /events stream wakes the loop at once on track and playback events, so a
-  change is seen without waiting for the poll interval.
-- A track change that no request of ours caused is paused at once and rewound to 0. This
-  covers a hold that was missed, including a song that began while the API was down.
+- The hold is set when automate changes, when go-librespot's event stream (re)connects, and
+  on any check where /status disagrees (for example after a go-librespot restart).
+- go-librespot's /events stream wakes the loop at once on track and playback events.
+- With automate off, a track that starts playing without a skip or previous request of ours
+  is paused and rewound to 0. This covers a song that began without the hold. A track that
+  arrives already paused (the hold) is left alone.
 """
 import asyncio
 import json
 import logging
-import os
-import re
 import time
 from typing import Optional
 
@@ -25,37 +24,12 @@ from storage import read_automate, write_automate
 
 logger = logging.getLogger(__name__)
 
-# go-librespot's config (audio/config/spotify.yml), mounted read-only from the audio config.
-SPOTIFY_CONFIG_FILE = os.environ.get("SPOTIFY_CONFIG_FILE", "/etc/jmm/spotify.yml")
-
-
-def read_crossfade_ms(path: str = SPOTIFY_CONFIG_FILE) -> int:
-    """crossfade_duration (ms) from go-librespot's config; 0 if it is unset or unreadable."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                match = re.match(r"crossfade_duration:\s*(\d+)\s*(?:#.*)?$", line)
-                if match:
-                    return int(match.group(1))
-    except OSError as exc:
-        logger.warning("Could not read %s (%s); assuming no crossfade", path, exc)
-    return 0
-
-
-# The next song fades in over this long before the end, so the hold has to come before
-# the crossfade starts.
-SPOTIFY_CROSSFADE_MS = read_crossfade_ms()
-# Playback is paused this long before the end of the song.
-PAUSE_BEFORE_END_MS = SPOTIFY_CROSSFADE_MS + 250
-# A paused song this close to its end counts as held at the end (also after a restart).
-AT_END_MS = PAUSE_BEFORE_END_MS + 750
 # A track change this soon after a skip or previous command was requested by us.
 REQUEST_WINDOW_SECS = 10.0
 # A song first seen playing this early after a restart, with automate off and no request
 # of ours, is rewound to 0 rather than left to run.
 FRESH_START_MS = 10000
 IDLE_POLL_SECS = 1.0
-MIN_POLL_SECS = 0.05
 RETRY_SECS = 0.2
 EVENT_RECONNECT_SECS = 2.0
 # go-librespot /events types that can move playback; each one wakes the loop at once.
@@ -64,19 +38,15 @@ WAKE_EVENTS = frozenset(
 )
 
 
-
 def _observe(status: Optional[dict]) -> Optional[dict]:
     """The watched fields of a go-librespot /status response, or None without a track."""
     track = status.get("track") if status else None
     if not track:
         return None
-    duration = track.get("duration") or 0
-    position = track.get("position") or 0
     return {
         "songid": (track.get("uri") or "").split(":")[-1],
         "playing": not status.get("paused", False) and not status.get("stopped", False),
-        "position_ms": position,
-        "remaining_ms": max(0, duration - position) if duration > 0 else None,
+        "position_ms": track.get("position") or 0,
     }
 
 
@@ -97,15 +67,13 @@ def _is_wake_event(message) -> bool:
 
 
 class AutomateController:
-    """Holds playback at song ends while automate is off. All calls share one lock."""
+    """Keeps go-librespot's hold in step with automate. All calls share one lock."""
 
     def __init__(self, librespot: LibrespotClient):
         self._librespot = librespot
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._last: Optional[dict] = None  # the last observed song, see _observe
-        # Song this loop paused (at its end, or rewound). Cleared as soon as it plays again.
-        self._held_songid: Optional[str] = None
 
     async def run(self) -> None:
         """Background loop; started from the API lifespan."""
@@ -132,6 +100,7 @@ class AutomateController:
         while True:
             try:
                 async with websockets.connect(url, open_timeout=5) as ws:
+                    await self._hold_on_connect()
                     self._wake.set()
                     async for message in ws:
                         if _is_wake_event(message):
@@ -142,12 +111,24 @@ class AutomateController:
                 logger.debug(f"go-librespot event stream closed: {e}")
             await asyncio.sleep(EVENT_RECONNECT_SECS)
 
+    async def _hold_on_connect(self) -> None:
+        """A (re)connected go-librespot may have lost its hold: set it without waiting for a check."""
+        async with self._lock:
+            enabled = await asyncio.to_thread(read_automate)
+            try:
+                await self._librespot.set_hold_at_end(not enabled)
+            except ValueError as e:
+                # The next tick compares the hold again and retries.
+                logger.warning(f"Could not set hold at end on connect: {e}")
+
     async def tick(self) -> float:
         """One check. Returns the number of seconds until the next one."""
         async with self._lock:
             enabled = await asyncio.to_thread(read_automate)
             now_mono = time.monotonic()
-            now = _observe(await self._librespot.get_status())
+            status = await self._librespot.get_status()
+            await self._sync_hold(enabled, status)
+            now = _observe(status)
             last, self._last = self._last, now
             try:
                 await self._check(enabled, last, now, now_mono)
@@ -155,35 +136,29 @@ class AutomateController:
                 # Look at this song again on the next check, so a failed pause is retried.
                 self._last = last
                 raise
-            if now is None:
-                return IDLE_POLL_SECS
-            return self._poll_delay(enabled, now)
+            return IDLE_POLL_SECS
+
+    async def _sync_hold(self, enabled: bool, status: Optional[dict]) -> None:
+        """Post the hold only when go-librespot's hold_at_end differs from what automate wants."""
+        if status is None:
+            return  # no session to read the flag from; the next check that has one fixes it
+        if bool(status.get("hold_at_end")) != (not enabled):
+            await self._librespot.set_hold_at_end(not enabled)
 
     async def _check(self, enabled: bool, last: Optional[dict], now: Optional[dict],
                      now_mono: float) -> None:
-        if now is None:
-            self._held_songid = None
+        if now is None or (last is not None and last["songid"] == now["songid"]):
             return
 
-        if last is None or last["songid"] != now["songid"]:
-            requested = self._consume_request(now_mono)
-            self._held_songid = None
-            fresh_start = now["playing"] and now["position_ms"] <= FRESH_START_MS
-            if not enabled and not requested and (last is not None or fresh_start):
-                # A song started that no request of ours caused: do not let it play on.
-                await self._librespot.pause()
-                await self._librespot.seek(0)
-                self._held_songid = now["songid"]
-                now["playing"] = False
-
-        if now["playing"]:
-            self._held_songid = None
-
-        if not enabled and now["playing"] and now["remaining_ms"] is not None \
-                and now["remaining_ms"] <= PAUSE_BEFORE_END_MS:
+        requested = self._consume_request(now_mono)
+        if enabled or requested or not now["playing"]:
+            # Automate on, a change we asked for, or a track that arrived paused (the hold).
+            return
+        fresh_start = now["position_ms"] <= FRESH_START_MS
+        if last is not None or fresh_start:
+            # A song started that no request of ours caused: do not let it play on.
             await self._librespot.pause()
-            self._held_songid = now["songid"]
-            now["playing"] = False
+            await self._librespot.seek(0)
 
     def _consume_request(self, now_mono: float) -> bool:
         """Whether a track change happening now was requested by a skip or previous command."""
@@ -191,23 +166,10 @@ class AutomateController:
         self._librespot.track_request_at = 0.0
         return requested_at > 0 and now_mono - requested_at <= REQUEST_WINDOW_SECS
 
-    @staticmethod
-    def _poll_delay(enabled: bool, now: dict) -> float:
-        """Poll once a second, but land close to the end of a song that is playing with automate off."""
-        if enabled or not now["playing"] or now["remaining_ms"] is None:
-            return IDLE_POLL_SECS
-        wait = (now["remaining_ms"] - PAUSE_BEFORE_END_MS) / 1000
-        return min(IDLE_POLL_SECS, max(MIN_POLL_SECS, wait))
-
-    def _is_held(self, now: dict) -> bool:
-        """Paused at the end of a song: held by this loop, or close enough to the end to be."""
-        if self._held_songid == now["songid"]:
-            return True
-        return now["remaining_ms"] is not None and now["remaining_ms"] <= AT_END_MS
-
     async def set_enabled(self, enabled: bool) -> None:
         async with self._lock:
             await asyncio.to_thread(write_automate, enabled)
+            await self._librespot.set_hold_at_end(not enabled)
             if enabled:
                 await self._resume_if_paused()
             # Re-check now under the new setting rather than at the old poll time.
@@ -215,10 +177,7 @@ class AutomateController:
 
     async def _resume_if_paused(self) -> None:
         """Turning automate on: resume a paused player, as Play does, and nothing else. No skip
-        and no seek. A song held at its end plays out into the next one, which the loop does
-        not treat as unrequested while automate is on. A playing player is left alone."""
-        # Any hold made while automate was off no longer applies.
-        self._held_songid = None
+        and no seek. A playing player is left alone."""
         now = _observe(await self._librespot.get_status())
         if now is not None and not now["playing"]:
             await self._librespot.resume()
@@ -231,12 +190,6 @@ class AutomateController:
             elif action == "prev":
                 await self._librespot.previous()
             elif action == "playpause":
-                if not await asyncio.to_thread(read_automate):
-                    now = _observe(await self._librespot.get_status())
-                    if now is not None and not now["playing"] and self._is_held(now):
-                        # Play from the start rather than from the end, which would
-                        # skip straight past the song.
-                        await self._librespot.seek(0)
                 await self._librespot.play_pause()
             else:
                 raise ValueError(f"Unknown playback action: {action}")

@@ -1,5 +1,5 @@
-# go-librespot v0.10.2: Spotify Connect player with raw PCM output to the
-# container supervisor. The supervisor must create this FIFO before playback.
+# go-librespot (built from the fork in ../Dockerfile): Spotify Connect player with raw PCM
+# output to the container supervisor. The supervisor must create this FIFO before playback.
 log_level: info
 device_name: JMM Audio
 device_type: speaker
@@ -35,6 +35,8 @@ volume_steps: 100
 initial_volume: 100
 
 # Smooth transitions and Spotify's recommended tracks after the context ends.
+# The crossfade only applies while Automate is on. With Automate off, each song
+# ends without one and the next song waits, paused, for Play.
 crossfade_duration: 5000
 disable_autoplay: false
 

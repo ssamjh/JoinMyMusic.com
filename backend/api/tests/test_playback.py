@@ -1,7 +1,6 @@
 """Admin playback controls and the automate hold (routes and controller, no network)."""
 import os
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,10 +11,8 @@ from support import ADMIN, ApiTestCase, main, storage, track  # noqa: E402
 from automate import (  # noqa: E402
     AutomateController,
     IDLE_POLL_SECS,
-    PAUSE_BEFORE_END_MS,
     _events_url,
     _is_wake_event,
-    read_crossfade_ms,
 )
 
 
@@ -33,16 +30,31 @@ def status(songid, position, duration=200000, paused=False):
 
 
 class FakeLibrespot:
-    """Records control calls. skip/resume change the status the way go-librespot would."""
+    """Records control calls. skip/resume change the status the way go-librespot would.
+
+    holds records each hold_at_end POST; calls records everything else.
+    """
 
     def __init__(self):
         self.track_request_at = 0.0
         self.current = None
+        self.hold_at_end = False  # go-librespot's in-memory flag, reported by get_status
         self.calls = []
+        self.holds = []
         self.fail_next_pause = False
+        self.fail_next_hold = False
 
     async def get_status(self):
-        return self.current
+        if self.current is None:
+            return None
+        return dict(self.current, hold_at_end=self.hold_at_end)
+
+    async def set_hold_at_end(self, enabled):
+        if self.fail_next_hold:
+            self.fail_next_hold = False
+            raise ValueError("Failed to set hold at end (HTTP 500)")
+        self.holds.append(enabled)
+        self.hold_at_end = enabled
 
     async def pause(self):
         self.calls.append("pause")
@@ -86,32 +98,101 @@ class AutomateControllerTests(ApiTestCase):
     def tick(self):
         return self.run_async(self.controller.tick())
 
-    def test_hold_pauses_just_before_the_end(self):
+    def test_hold_is_native_and_not_timed(self):
+        # Near the end with automate off: nothing is paused by a timer any more. The hold
+        # is set on go-librespot instead.
         self.set_automate(False)
-        end = 200000  # status() duration
-        self.fake.current = status("X", 100000)
+        self.fake.current = status("X", 199800)
         self.assertEqual(self.tick(), IDLE_POLL_SECS)
         self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.fake.holds, [True])
 
-        # Half a second before the hold point: wake up again soon.
-        self.fake.current = status("X", end - PAUSE_BEFORE_END_MS - 500)
-        self.assertLess(self.tick(), IDLE_POLL_SECS)
+    def test_set_enabled_false_sets_the_hold(self):
+        self.run_async(self.controller.set_enabled(False))
+        self.assertEqual(self.fake.holds, [True])
+        self.assertTrue(self.fake.hold_at_end)
+        self.assertFalse(storage.read_automate())
+
+    def test_set_enabled_true_clears_the_hold(self):
+        self.set_automate(False)
+        self.fake.hold_at_end = True
+        self.fake.current = status("X", 100000)
+        self.run_async(self.controller.set_enabled(True))
+        self.assertEqual(self.fake.holds, [False])
+        self.assertFalse(self.fake.hold_at_end)
+        self.assertEqual(self.fake.calls, [])  # playing: nothing to resume
+
+    def test_tick_posts_the_hold_only_when_it_differs(self):
+        self.set_automate(False)
+        self.fake.current = status("X", 100000)
+        self.tick()
+        self.assertEqual(self.fake.holds, [True])
+        self.tick()  # matching now: no second POST
+        self.assertEqual(self.fake.holds, [True])
+
+        # Automate changed without going through the controller: the next check corrects it.
+        self.set_automate(True)
+        self.tick()
+        self.assertEqual(self.fake.holds, [True, False])
+        self.tick()
+        self.assertEqual(self.fake.holds, [True, False])
+
+    def test_tick_reapplies_the_hold_after_a_go_librespot_restart(self):
+        self.set_automate(False)
+        self.fake.current = status("X", 100000)
+        self.fake.hold_at_end = True
+        self.tick()
+        self.assertEqual(self.fake.holds, [])
+
+        # go-librespot restarted: its flag is back to the default (false).
+        self.fake.hold_at_end = False
+        self.tick()
+        self.assertEqual(self.fake.holds, [True])
         self.assertEqual(self.fake.calls, [])
 
-        # 200 ms past the hold point: hold now.
-        self.fake.current = status("X", end - PAUSE_BEFORE_END_MS + 200)
+    def test_tick_leaves_the_hold_alone_without_a_session(self):
+        self.set_automate(False)
+        self.fake.current = None
         self.tick()
-        self.assertEqual(self.fake.calls, ["pause"])
-        self.assertEqual(self.controller._held_songid, "X")
+        self.assertEqual(self.fake.holds, [])
+
+    def test_event_stream_connect_sets_the_hold(self):
+        self.set_automate(False)
+        self.run_async(self.controller._hold_on_connect())
+        self.assertEqual(self.fake.holds, [True])
+
+    def test_event_stream_connect_clears_the_hold_when_automate_is_on(self):
+        self.fake.hold_at_end = True
+        self.run_async(self.controller._hold_on_connect())
+        self.assertEqual(self.fake.holds, [False])
+
+    def test_failed_hold_on_connect_is_logged_and_retried_by_tick(self):
+        self.set_automate(False)
+        self.fake.current = status("X", 100000)
+        self.fake.fail_next_hold = True
+        with self.assertLogs("automate", "WARNING"):
+            self.run_async(self.controller._hold_on_connect())
+        self.assertEqual(self.fake.holds, [])
+        self.tick()
+        self.assertEqual(self.fake.holds, [True])
 
     def test_unrequested_track_change_is_paused_and_rewound(self):
         self.set_automate(False)
         self.fake.current = status("X", 100000)
         self.tick()
-        self.fake.current = status("Y", 0)  # the hold was missed, Y started by itself
+        self.fake.current = status("Y", 0)  # Y started by itself
         self.tick()
         self.assertEqual(self.fake.calls, ["pause", ("seek", 0)])
-        self.assertEqual(self.controller._held_songid, "Y")
+
+    def test_unrequested_paused_track_change_is_left_alone(self):
+        # The native hold: the next song arrives paused at 0. No pause, no seek.
+        self.set_automate(False)
+        self.fake.current = status("X", 100000)
+        self.tick()
+        self.fake.current = status("Y", 0, paused=True)
+        self.tick()
+        self.assertEqual(self.fake.calls, [])
+        self.assertTrue(self.fake.current["paused"])
 
     def test_stale_request_does_not_count(self):
         self.set_automate(False)
@@ -132,7 +213,7 @@ class AutomateControllerTests(ApiTestCase):
         self.tick()
         self.assertEqual(self.fake.calls, ["skip", "pause", ("seek", 0)])
 
-    def test_requested_track_change_plays_and_is_held_at_its_end(self):
+    def test_requested_track_change_plays_to_its_end(self):
         self.set_automate(False)
         self.fake.current = status("X", 150000)
         self.tick()
@@ -141,10 +222,10 @@ class AutomateControllerTests(ApiTestCase):
         self.tick()
         self.assertEqual(self.fake.calls, [])
 
-        self.fake.current = status("Y", 200000 - PAUSE_BEFORE_END_MS + 200)
-        self.tick()
-        self.assertEqual(self.fake.calls, ["pause"])
-        self.assertEqual(self.controller._held_songid, "Y")
+        self.fake.current = status("Y", 199500)
+        self.assertEqual(self.tick(), IDLE_POLL_SECS)
+        self.assertEqual(self.fake.calls, [])
+        self.assertFalse(self.fake.current["paused"])
 
     def test_song_started_after_a_restart_is_rewound(self):
         self.set_automate(False)
@@ -180,12 +261,12 @@ class AutomateControllerTests(ApiTestCase):
         self.assertFalse(_is_wake_event("not json"))
         self.assertFalse(_is_wake_event(b"{}"))
 
-    def test_manual_play_of_held_song_restarts_it(self):
+    def test_play_of_a_held_song_does_not_seek(self):
+        # The held song is paused at 0 by go-librespot; Play just resumes it.
         self.set_automate(False)
-        self.fake.current = status("X", 199800, paused=True)
-        self.controller._held_songid = "X"
+        self.fake.current = status("X", 0, paused=True)
         self.run_async(self.controller.player_action("playpause"))
-        self.assertEqual(self.fake.calls, [("seek", 0), "play_pause"])
+        self.assertEqual(self.fake.calls, ["play_pause"])
 
     def test_manual_play_mid_song_does_not_seek(self):
         self.set_automate(False)
@@ -210,16 +291,13 @@ class AutomateControllerTests(ApiTestCase):
 
     def test_turning_automate_on_resumes_a_held_song_without_skipping(self):
         self.set_automate(False)
-        self.fake.current = status("X", 199800)
-        self.tick()
-        self.assertEqual(self.fake.calls, ["pause"])
-        self.assertEqual(self.controller._held_songid, "X")
-
+        self.fake.hold_at_end = True
+        self.fake.current = status("X", 199800, paused=True)  # held at its end
         self.run_async(self.controller.set_enabled(True))
-        self.assertEqual(self.fake.calls, ["pause", "resume"])
+        self.assertEqual(self.fake.calls, ["resume"])
+        self.assertEqual(self.fake.holds, [False])
         self.assertFalse(self.fake.current["paused"])
         self.assertEqual(self.fake.current["track"]["uri"], "spotify:track:X")
-        self.assertIsNone(self.controller._held_songid)
 
     def test_turning_automate_on_near_the_end_does_not_skip(self):
         # Regression: turning automate on used to skip the song when paused a few seconds
@@ -239,36 +317,19 @@ class AutomateControllerTests(ApiTestCase):
 
     def test_held_song_plays_out_into_the_next_without_a_rewind(self):
         self.set_automate(False)
-        self.fake.current = status("X", 199800)
-        self.tick()
+        self.fake.hold_at_end = True
+        self.fake.current = status("X", 199800, paused=True)
         self.run_async(self.controller.set_enabled(True))
 
         # The natural change after the resume: Y starts by itself. Automate is on, so
-        # neither the rewind backstop nor a hold applies.
+        # the rewind backstop does not apply.
         self.fake.current = status("Y", 0)
         self.tick()
         self.fake.current = status("Y", 1000)
         self.tick()
-        self.assertEqual(self.fake.calls, ["pause", "resume"])
-        self.assertFalse(self.fake.current["paused"])
-        self.assertIsNone(self.controller._held_songid)
-
-    def test_no_pending_hold_fires_after_automate_is_turned_on(self):
-        self.set_automate(False)
-        # Within the hold window, so the loop would pause it on its next check.
-        self.fake.current = status("X", 199800)
-        self.run_async(self.controller.set_enabled(True))
-        self.tick()
-        self.tick()
-        self.assertEqual(self.fake.calls, [])
-
-    def test_stale_hold_is_cleared_when_automate_is_turned_on(self):
-        self.set_automate(False)
-        self.controller._held_songid = "X"
-        self.fake.current = status("X", 100000, paused=True)
-        self.run_async(self.controller.set_enabled(True))
-        self.assertIsNone(self.controller._held_songid)
         self.assertEqual(self.fake.calls, ["resume"])
+        self.assertFalse(self.fake.current["paused"])
+        self.assertEqual(self.fake.holds, [False])
 
     def test_turning_automate_on_wakes_the_loop(self):
         self.set_automate(False)
@@ -276,12 +337,6 @@ class AutomateControllerTests(ApiTestCase):
         self.controller._wake.clear()
         self.run_async(self.controller.set_enabled(True))
         self.assertTrue(self.controller._wake.is_set())
-
-    def test_turning_automate_on_resumes_a_plain_pause(self):
-        self.set_automate(False)
-        self.fake.current = status("X", 50000, paused=True)
-        self.run_async(self.controller.set_enabled(True))
-        self.assertEqual(self.fake.calls, ["resume"])
 
     def test_turning_automate_on_while_playing_does_nothing(self):
         self.set_automate(False)
@@ -301,29 +356,7 @@ class AutomateControllerTests(ApiTestCase):
         self.fake.current = status("X", 199800)
         self.assertEqual(self.tick(), IDLE_POLL_SECS)
         self.assertEqual(self.fake.calls, [])
-
-    def test_poll_delay_lands_near_the_end(self):
-        now = {"playing": True, "remaining_ms": 300}
-        self.assertAlmostEqual(AutomateController._poll_delay(False, now), 0.05)
-        now["remaining_ms"] = 60000
-        self.assertEqual(AutomateController._poll_delay(False, now), IDLE_POLL_SECS)
-        now["remaining_ms"] = PAUSE_BEFORE_END_MS + 750
-        self.assertAlmostEqual(AutomateController._poll_delay(False, now), 0.75)
-        now["remaining_ms"] = None
-        self.assertEqual(AutomateController._poll_delay(False, now), IDLE_POLL_SECS)
-
-
-class CrossfadeConfigTests(ApiTestCase):
-    def test_reads_crossfade_duration_from_the_spotify_config(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "spotify.yml")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write("device_name: x\n# crossfade_duration: 9\ncrossfade_duration: 5000  # ms\n")
-            self.assertEqual(read_crossfade_ms(path), 5000)
-
-    def test_missing_config_means_no_crossfade(self):
-        with self.assertLogs("automate", "WARNING"):
-            self.assertEqual(read_crossfade_ms("/nonexistent/spotify.yml"), 0)
+        self.assertEqual(self.fake.holds, [])
 
 
 class AutomateStorageTests(ApiTestCase):

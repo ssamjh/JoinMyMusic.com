@@ -49,7 +49,8 @@ intentionally separate containers; never merge them. Both are defined as the
   feed over a same-origin WebSocket (`/admin/audio/listen`) and sends the mic over
   `/admin/audio/mic`; the API relays both to the control API. The admin
   "Playback" controls and Automate switch live in `backend/api/automate.py`; with Automate
-  off, playback pauses at the end of the current song.
+  off, go-librespot holds each song at its true end (`hold_at_end`), so the next song
+  loads paused and plays on Play.
 - The API reads now-playing, the next track, skips and queues songs through the audio
   container's go-librespot REST API (`LIBRESPOT_API_URL`, default `http://audio:3678`).
   It polls go-librespot status and exposes the single `next_track` as the queue
@@ -83,10 +84,10 @@ intentionally separate containers; never merge them. Both are defined as the
   read-only as a directory. Saving `processing.ffmpeg` applies live (the processor is
   replaced, the stream is not restarted); the other files need only
   `docker compose restart audio`.
-- The audio image is amd64 only (prebuilt go-librespot binary). It uses normal bridge
-  networking: go-librespot binds `0.0.0.0:3678` inside the container, and Compose
-  publishes it as `127.0.0.1:3678` only, because it is unauthenticated. Never publish it
-  on all interfaces. The audio control API (8090) has no authentication either and is not
+- The audio image is amd64 only (VBAN's prebuilt binaries). go-librespot is compiled from
+  the fork in its Dockerfile. It uses normal bridge networking: go-librespot binds
+  `0.0.0.0:3678` inside the container, and Compose publishes it as `127.0.0.1:3678`
+  only, because it is unauthenticated. Never publish it on all interfaces. The audio control API (8090) has no authentication either and is not
   published at all; only the API container reaches it. The VBAN input UDP port in Compose must match
   `vban_receiver.port` in `audio/config/audio.yml`.
 - This is a public project: keep docs and comments neutral and current. Don't name

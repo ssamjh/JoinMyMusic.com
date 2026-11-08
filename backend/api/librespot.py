@@ -214,6 +214,12 @@ class LibrespotClient:
     async def resume(self) -> None:
         await self._player_post("/player/resume", "Failed to resume playback")
 
+    async def set_hold_at_end(self, enabled: bool) -> None:
+        """Hold each song at its true end (the next song loads paused). In-memory on go-librespot."""
+        await self._player_post(
+            "/player/hold_at_end", "Failed to set hold at end", json={"enabled": bool(enabled)}
+        )
+
     async def seek(self, position_ms: int) -> None:
         await self._player_post(
             "/player/seek", "Failed to seek", json={"position": int(position_ms)}
