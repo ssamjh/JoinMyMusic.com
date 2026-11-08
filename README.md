@@ -326,9 +326,15 @@ The tests need Linux with Python 3, PyYAML, Liquidsoap 2.1.3 and FFmpeg. The ima
 has all of them. The live-control tests also need `pyzmq` and an FFmpeg build with
 `azmq`, and skip when those are missing.
 
+Outside the image, uv provides the Python side: `backend/audio/pyproject.toml` and
+`uv.lock` pin PyYAML and pyzmq on Python 3.11 (the version Debian bookworm ships, which
+is what the image runs). Liquidsoap and FFmpeg still come from the system. The image
+itself keeps using Debian's `python3-yaml` and `python3-zmq` packages.
+
 ```bash
 cd backend/audio
-python3 -m unittest discover -s tests -v
+uv run python -m unittest discover -s tests -v    # on a Linux host
+python3 -m unittest discover -s tests -v          # inside the image
 ```
 
 They cover the supervisor (silence, pauses, shutdown, config validation), the
