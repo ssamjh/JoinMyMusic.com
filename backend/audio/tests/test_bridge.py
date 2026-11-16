@@ -32,9 +32,11 @@ gain = float(os.environ.get("FAKE_GAIN", "1"))
 fail_start = os.environ.get("FAKE_FAIL_START") == "1"
 fail_after = int(os.environ.get("FAKE_FAIL_AFTER", "0"))
 stall_after = int(os.environ.get("FAKE_STALL_AFTER", "0"))
+start_delay = float(os.environ.get("FAKE_START_DELAY", "0"))
 if fail_start:
     sys.stderr.write("refusing to start\n")
     sys.exit(3)
+time.sleep(start_delay)  # a slow start, as FFmpeg loading from a cold cache
 frames = 0
 carry = b""
 while True:
@@ -82,14 +84,15 @@ def expected_input(frame: int) -> float:
 class Harness:
     """Paced Liquidsoap stand-in, a bridge, and an encoder that records every f32 frame."""
 
-    def __init__(self, script: Path) -> None:
+    def __init__(self, script: Path, idle_seconds: float = B.IDLE_SECONDS) -> None:
         self.script = script
         self.failures: list[tuple[str, str]] = []
         self.processors: list[B.Processor] = []
         self.failure_event = threading.Event()
+        self.silent_blocks = (0, 0)  # input blocks [first, last) that are digital silence
         self.liq_read, self.liq_write = os.pipe()
         self.enc_read, self.enc_write = os.pipe()
-        self.bridge = B.Bridge(self.liq_read, self.enc_write, on_failure=self._on_failure)
+        self.bridge = B.Bridge(self.liq_read, self.enc_write, on_failure=self._on_failure, idle_seconds=idle_seconds)
         self._stop_feed = threading.Event()
         self.feed_lag = 0.0
         self.blocks_written = 0
@@ -101,13 +104,14 @@ class Harness:
         self.failure_event.set()
 
     def processor(self, *, gain: float = 1.0, fail_start: bool = False, fail_after: int = 0,
-                  stall_after: int = 0, label: str = "fake") -> B.Processor:
+                  stall_after: int = 0, start_delay: float = 0.0, label: str = "fake") -> B.Processor:
         env = dict(os.environ)
         env.update({
             "FAKE_GAIN": repr(gain),
             "FAKE_FAIL_START": "1" if fail_start else "0",
             "FAKE_FAIL_AFTER": str(fail_after),
             "FAKE_STALL_AFTER": str(stall_after),
+            "FAKE_START_DELAY": repr(start_delay),
         })
         processor = B.Processor([sys.executable, str(self.script)], env=env, label=label)
         self.processors.append(processor)
@@ -131,8 +135,9 @@ class Harness:
                 time.sleep(delay)
             lag = time.monotonic() - scheduled
             self.feed_lag = max(self.feed_lag, lag)
+            silent = self.silent_blocks[0] <= index < self.silent_blocks[1]
             try:
-                os.write(self.liq_write, pattern_block(index))
+                os.write(self.liq_write, B.ZERO_IN_BLOCK if silent else pattern_block(index))
             except OSError:
                 return
             index += 1
@@ -197,10 +202,30 @@ class BridgeTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.temp.cleanup()
 
-    def make(self) -> Harness:
-        harness = Harness(self.script)
+    def make(self, **options) -> Harness:
+        harness = Harness(self.script, **options)
         self.addCleanup(harness.stop)
         return harness
+
+    def wait_until(self, condition, timeout: float, message: str) -> None:
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(message)
+            time.sleep(0.01)
+
+    def assert_output(self, harness: Harness, start: int, gain_for_block) -> None:
+        """Output frame f is input frame f times gain_for_block(block of f); silent input gives exact zeros."""
+        output = harness.output()
+        delay = B.EMIT_DELAY_FRAMES
+        first, last = harness.silent_blocks
+        for frame in range(start, len(output) - delay):
+            block = frame // B.BLOCK_FRAMES
+            gain = 0.0 if first <= block < last else gain_for_block(block)
+            value = output[frame + delay]
+            expected = expected_input(frame) * gain
+            if value != 0.0 if gain == 0.0 else abs(value - expected) > 1e-6:
+                self.fail(f"frame {frame} (block {block}): got {value}, expected {expected}")
 
     def assert_silent_before(self, harness: Harness, processor: B.Processor) -> None:
         """Before a processor takes over the encoder carries silence, not unprocessed audio."""
@@ -335,6 +360,46 @@ class BridgeTest(unittest.TestCase):
         self.assert_gain(gains, first.start_tag, len(gains), 1.0)
         self.assertTrue(harness.bridge.active_is_processor())
 
+    def test_slow_starting_candidate_takes_over_without_a_gap(self):
+        harness = self.make()
+        harness.start()
+        first = harness.processor(gain=1.0, label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        harness.wait(0.3)
+        slow = harness.processor(gain=0.5, start_delay=1.5, label="slow")  # three times the steady queue
+        harness.bridge.offer(slow, warmup_frames=B.SAMPLE_RATE // 5, crossfade_frames=B.CROSSFADE_FRAMES)
+        harness.bridge.wait_outcome(slow, timeout=6)
+        harness.wait(0.5)
+        harness.stop()
+
+        self.assertEqual(harness.failures, [], "a slow start was treated as a failure")
+        self.assertLess(harness.feed_lag, 0.1, "a slow start blocked Liquidsoap's reads")
+        gains = gains_for(harness.output())
+        for frame in range(first.start_tag, len(gains)):
+            if gains[frame] is not None:  # the first processor, the crossfade or the slow one; never dry or silent
+                self.assertTrue(0.5 - 1e-3 <= gains[frame] <= 1.0 + 1e-3, f"frame {frame}: gain {gains[frame]}")
+        self.assert_gain(gains, len(gains) - B.SAMPLE_RATE // 4, len(gains), 0.5)
+
+    def test_candidate_that_never_reads_fails_after_the_startup_budget(self):
+        harness = self.make()
+        harness.start()
+        first = harness.processor(gain=1.0, label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        never = harness.processor(start_delay=3600, label="never")
+        started = time.monotonic()
+        harness.bridge.offer(never, warmup_frames=B.SAMPLE_RATE // 5, crossfade_frames=B.CROSSFADE_FRAMES)
+        with self.assertRaises(B.SwapFailed) as failed:
+            harness.bridge.wait_outcome(never, timeout=10)
+        elapsed = time.monotonic() - started
+        harness.stop()
+        self.assertIn("it stopped reading its input", str(failed.exception))
+        budget = B.STARTUP_QUEUE_BLOCKS * B.BLOCK_FRAMES / B.SAMPLE_RATE
+        self.assertGreater(elapsed, budget - 0.5, "it was failed before the startup budget ran out")
+        self.assertLess(harness.feed_lag, 0.1)
+        self.assertTrue(harness.bridge.active_is_processor())
+
     def test_second_offer_while_one_is_pending_is_refused(self):
         harness = self.make()
         first = harness.processor(label="a")
@@ -347,6 +412,94 @@ class BridgeTest(unittest.TestCase):
         harness = self.make()
         with self.assertRaises(ValueError):
             harness.bridge.offer(harness.processor(label="odd"), crossfade_frames=100)
+
+    def test_silence_parks_the_processor_and_resuming_stays_frame_exact(self):
+        harness = self.make(idle_seconds=0.3)
+        harness.silent_blocks = (100, 300)
+        harness.start()
+        first = harness.processor(gain=0.5, label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        self.wait_until(harness.bridge.active_is_parked, 3, "the processor was not parked during the silence")
+        self.assertLess(harness.blocks_written, 300, "it parked only after the silence ended")
+        fed = first.next_input_tag
+        harness.wait(0.5)
+        self.assertTrue(harness.bridge.active_is_parked())
+        self.assertEqual(first.next_input_tag, fed, "a parked processor was still fed")
+        self.assertLess(harness.blocks_written, 300)
+        self.wait_until(lambda: not harness.bridge.active_is_parked(), 4, "the processor did not resume")
+        harness.wait(0.5)
+        harness.stop()
+
+        self.assertGreater(first.next_input_tag, 300 * B.BLOCK_FRAMES, "the processor was not fed after the resume")
+        self.assertEqual(harness.failures, [], "parking must not look like a late or stalled processor")
+        self.assert_silent_before(harness, first)
+        self.assertGreater(len(harness.output()), 3 * B.SAMPLE_RATE)
+        self.assert_output(harness, first.start_tag, lambda block: 0.5)  # a dry block would be 12 dB louder
+
+    def test_offer_while_parked_resumes_the_processor_and_swaps(self):
+        harness = self.make(idle_seconds=0.3)
+        harness.silent_blocks = (40, 250)
+        harness.start()
+        first = harness.processor(gain=1.0, label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        self.wait_until(harness.bridge.active_is_parked, 3, "the processor was not parked")
+        fed = first.next_input_tag
+        second = harness.processor(gain=0.5, label="second")
+        harness.bridge.offer(second, warmup_frames=B.SAMPLE_RATE // 4, crossfade_frames=B.CROSSFADE_FRAMES)
+        self.wait_until(lambda: first.next_input_tag > fed, 1, "the offer did not resume the parked processor")
+        harness.bridge.wait_outcome(second, timeout=5)
+        self.assertTrue(harness.bridge.active_is_processor())
+        self.wait_until(harness.bridge.active_is_parked, 3, "the new processor was not parked in turn")
+        self.assertLess(harness.blocks_written, 250)
+        self.wait_until(lambda: harness.blocks_written > 300, 4, "the feeder stopped")
+        harness.wait(0.3)
+        harness.stop()
+
+        self.assertEqual(harness.failures, [])
+        self.assert_silent_before(harness, first)
+        self.assert_output(harness, first.start_tag, lambda block: 1.0 if block < 40 else 0.5)
+
+    def test_live_parameter_change_wakes_a_parked_processor(self):
+        harness = self.make(idle_seconds=0.3)
+        harness.silent_blocks = (20, 10_000)
+        harness.start()
+        first = harness.processor(label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        self.wait_until(harness.bridge.active_is_parked, 3, "the processor was not parked")
+        harness.bridge.wake_processor()
+        self.wait_until(lambda: not harness.bridge.active_is_parked(), 1, "the processor did not wake")
+        harness.wait(0.1)
+        self.assertFalse(harness.bridge.active_is_parked(), "it parked again before another idle period")
+        self.wait_until(harness.bridge.active_is_parked, 3, "it did not park again")
+
+    def test_parked_processor_that_exits_is_reported_and_replaced_by_dry_audio(self):
+        harness = self.make(idle_seconds=0.3)
+        harness.silent_blocks = (20, 10_000)
+        harness.start()
+        first = harness.processor(label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        self.wait_until(harness.bridge.active_is_parked, 3, "the processor was not parked")
+        first._process.kill()
+        self.assertTrue(harness.failure_event.wait(3), "the death of a parked processor was not reported")
+        self.assertFalse(harness.bridge.active_is_processor())
+        self.assertFalse(harness.bridge.active_is_parked())
+
+    def test_audio_never_parks_the_processor(self):
+        harness = self.make(idle_seconds=0.3)
+        harness.start()
+        first = harness.processor(gain=0.5, label="first")
+        harness.bridge.offer(first, warmup_frames=0, crossfade_frames=0)
+        harness.bridge.wait_outcome(first, timeout=5)
+        harness.wait(1.5)
+        self.assertFalse(harness.bridge.active_is_parked())
+        harness.stop()
+        self.assertGreater(first.next_input_tag, B.SAMPLE_RATE, "the processor was not fed throughout")
+        self.assertEqual(harness.failures, [])
+        self.assert_output(harness, first.start_tag, lambda block: 0.5)
 
 
 class SampleMathTest(unittest.TestCase):

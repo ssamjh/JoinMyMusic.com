@@ -19,12 +19,24 @@ The encoder input starts with EMIT_DELAY_FRAMES of silence.
 
 A new processor first warms up on the live input, then the bridge crossfades from the
 active source to it over CROSSFADE_FRAMES and stops the old one. A processor that fails
-to start or exits during warm-up is discarded and the active one keeps running. If the
+to start or exits during warm-up is discarded and the active one keeps running. A processor
+that has not produced output yet may queue STARTUP_QUEUE_BLOCKS of input while it starts;
+after its first output and once that backlog drains, PROCESSOR_QUEUE_BLOCKS. If the
 active processor has not produced a block LATE_SECONDS after its input arrived, that
 block is "dry" (the input with the same 12 dB link makeup the processing graph applies).
 A processor that fails, or produces nothing for STALL_SECONDS, is replaced by dry audio
 and reported through on_failure so the owner can start a replacement.
 The encoder is never starved, and nothing here waits on a processor from the input loop.
+
+While the input is digital silence (every sample zero) the processed output is zero too,
+so a processor does not need to run. After IDLE_SECONDS of it, and with no processor being
+brought in, the bridge parks the active one: the input loop stops feeding it (the process
+stays alive, blocked on its input) and the render loop writes zeros for it from the middle
+of the silent stretch on. The first block that is not silent resumes it. The processor
+keeps its frame alignment: its tag mapping is shifted by the number of frames that were not
+fed, and the frames it still held from before the park, now tagged just before the resume
+point, are dropped. Offering a processor, or a live parameter change (wake_processor), also
+resumes it. A parked processor that exits is detected and handled like any other.
 
 Threads: one input loop (Liquidsoap reads), one render loop, one encoder writer,
 and for each processor a stdin writer, a stdout reader and a stderr drain. Stopping a
@@ -58,11 +70,15 @@ LATE_SECONDS = 0.25
 # FFmpeg's raw PCM demuxer reads 1024-frame packets, so a processor cannot produce a block
 # until up to 1024 more frames have arrived after it. The deadline starts from those.
 DEMUX_SLACK_FRAMES = 3 * BLOCK_FRAMES
+IDLE_SECONDS = 10.0  # digital silence this long parks the active processor
 WARMUP_FRAMES = SAMPLE_RATE  # 1 s of live input before a replacement takes over
 CROSSFADE_FRAMES = 2 * BLOCK_FRAMES  # 20 ms, a whole number of blocks
 STALL_SECONDS = 1.0  # this long without output fails the active processor
 HISTORY_BLOCKS = 300  # 3 s of input kept for the dry path
 PROCESSOR_QUEUE_BLOCKS = 50  # 0.5 s of input queued for one processor
+# A processor that has not produced output yet may still be starting (loading libraries
+# from a cold cache), so it may queue this much before it is failed.
+STARTUP_QUEUE_BLOCKS = 500  # 5 s
 ENCODER_QUEUE_BLOCKS = 50
 ENCODER_PUT_TIMEOUT = 2.0
 PIPE_BYTES = 8192  # small kernel buffers keep the latency of each pipe low
@@ -72,6 +88,7 @@ COMMITTED = "committed"
 SILENCE = "silence"
 DRY = "dry"
 ZERO_BLOCK = bytes(OUT_BLOCK_BYTES)
+ZERO_IN_BLOCK = bytes(IN_BLOCK_BYTES)
 _DRY_SCALE = 10 ** (DRY_MAKEUP_DB / 20) / 32768.0
 _LITTLE_ENDIAN = sys.byteorder == "little"
 
@@ -183,6 +200,7 @@ class Processor:
         self.crossfade_frames = CROSSFADE_FRAMES
         self.outcome: str | None = None  # COMMITTED, or the reason it was dropped
         self.start_tag: int | None = None
+        self.next_input_tag = 0  # the tag of the next input frame it is given
         self.stopping = False
         self.notify: Callable[[], None] | None = None  # called when output arrives or the processor fails
         self._process = subprocess.Popen(
@@ -196,7 +214,9 @@ class Processor:
         shrink_pipe(self._process.stdin.fileno())
         shrink_pipe(self._process.stdout.fileno())
         self._lock = threading.Lock()
-        self._inbox: queue.Queue = queue.Queue(maxsize=PROCESSOR_QUEUE_BLOCKS)
+        self._inbox: queue.Queue = queue.Queue(maxsize=STARTUP_QUEUE_BLOCKS)
+        self._producing = False  # set by the stdout reader on the first output
+        self._steady = False  # producing, and its startup backlog has drained
         self._stderr: deque[str] = deque(maxlen=6)
         self._error: str | None = None
         self._buffer = bytearray()  # f32le frames, the first one tagged _buffer_tag
@@ -208,17 +228,45 @@ class Processor:
     def register(self, start_tag: int) -> None:
         with self._lock:
             self.start_tag = start_tag
+            self.next_input_tag = start_tag
             self._buffer_tag = start_tag
             self._end_tag = start_tag
         threading.Thread(target=self._write_loop, name=f"{self.label}-stdin", daemon=True).start()
         threading.Thread(target=self._read_loop, name=f"{self.label}-stdout", daemon=True).start()
 
     def feed(self, block: bytes) -> None:
-        """Queue one input block. Never waits; a processor that falls too far behind is failed."""
-        try:
-            self._inbox.put_nowait(block)
-        except queue.Full:
+        """Queue one input block. Never waits; a processor that falls too far behind is failed.
+
+        Until it has produced output and worked off its startup backlog, it may queue
+        STARTUP_QUEUE_BLOCKS; after that PROCESSOR_QUEUE_BLOCKS. Only the input loop calls
+        this, so the queue cannot grow between the size check and the put.
+        """
+        queued = self._inbox.qsize()
+        if not self._steady and self._producing and queued <= PROCESSOR_QUEUE_BLOCKS:
+            self._steady = True
+        if queued >= (PROCESSOR_QUEUE_BLOCKS if self._steady else STARTUP_QUEUE_BLOCKS):
             self._fail("it stopped reading its input")
+            return
+        self._inbox.put_nowait(block)
+        with self._lock:
+            self.next_input_tag += BLOCK_FRAMES
+
+    def resume_at(self, tag: int) -> None:
+        """Continue after input frames were skipped: its next input frame is now tag.
+
+        The tags of its output shift by the skipped frames, so what it produces from here
+        lines up with the input it is given. What it produced before is dropped where it is
+        now tagged before tag.
+        """
+        with self._lock:
+            gap = tag - self.next_input_tag
+            self.next_input_tag = tag
+            self._buffer_tag += gap
+            self._end_tag += gap
+            count = min(tag - self._buffer_tag, self._end_tag - self._buffer_tag)
+            if count > 0:
+                del self._buffer[: count * OUT_FRAME_BYTES]
+                self._buffer_tag += count
 
     def failure(self) -> str | None:
         with self._lock:
@@ -323,6 +371,7 @@ class Processor:
                     if not self.stopping:
                         self._fail("output ended")
                     return
+                self._producing = True
                 with self._lock:
                     data = self._partial + chunk
                     usable = len(data) - len(data) % OUT_FRAME_BYTES
@@ -376,6 +425,7 @@ class Bridge:
         emit_delay_frames: int = EMIT_DELAY_FRAMES,
         late_seconds: float = LATE_SECONDS,
         stall_seconds: float = STALL_SECONDS,
+        idle_seconds: float = IDLE_SECONDS,
     ) -> None:
         self._in_fd = liquidsoap_fd
         self._enc_fd = encoder_fd
@@ -383,6 +433,7 @@ class Bridge:
         self._emit_delay = emit_delay_frames
         self._late_seconds = late_seconds
         self._stall_seconds = stall_seconds
+        self._idle_blocks = max(1, round(idle_seconds * SAMPLE_RATE / BLOCK_FRAMES))
         self._lock = threading.RLock()  # re-entrant: a processor can wake the bridge from feed()
         self._cond = threading.Condition(self._lock)
         self._frames_in = 0
@@ -392,6 +443,11 @@ class Bridge:
         self._xfade: _Crossfade | None = None
         self._history: deque[tuple[int, bytes, float]] = deque(maxlen=HISTORY_BLOCKS)  # tag, block, arrival
         self._late_since: float | None = None
+        self._silent_blocks = 0  # consecutive silent input blocks
+        self._parked: Processor | None = None  # the active processor while the input loop is not feeding it
+        self._unpark_requested = False
+        self._zero_from: int | None = None  # the active processor's output is zero from this tag ...
+        self._zero_to: int | None = None  # ... up to this one (None while it is parked)
         self._encoder_queue: queue.Queue = queue.Queue(maxsize=ENCODER_QUEUE_BLOCKS)
         self._fatal: BaseException | None = None
         self._stopping = False
@@ -418,6 +474,7 @@ class Bridge:
             processor.outcome = None
             processor.notify = self._wake
             self._pending = processor
+            self._unpark_requested = self._parked is not None
             self._cond.notify_all()
 
     def wait_outcome(self, processor: Processor, timeout: float) -> None:
@@ -456,6 +513,19 @@ class Bridge:
     def active_is_processor(self) -> bool:
         with self._lock:
             return isinstance(self._active, Processor)
+
+    def active_is_parked(self) -> bool:
+        with self._lock:
+            return self._parked is not None
+
+    def wake_processor(self) -> None:
+        """Resume a parked processor and keep it running for another idle period.
+
+        A processor answers its live-control commands only while it reads input.
+        """
+        with self._lock:
+            self._silent_blocks = 0
+            self._unpark_requested = self._parked is not None
 
     def check(self) -> None:
         """Raise the error that stopped the bridge, if any."""
@@ -499,6 +569,8 @@ class Bridge:
         self._incoming = None
         self._xfade = None
         self._late_since = None
+        self._parked = None
+        self._zero_from = None
         new.outcome = COMMITTED
         self._retire(old)
         self._cond.notify_all()
@@ -514,6 +586,8 @@ class Bridge:
     def _fail_active(self, processor: Processor, reason: str, events: list) -> None:
         self._active = DRY
         self._late_since = None
+        self._parked = None
+        self._zero_from = None
         processor.outcome = COMMITTED  # it was the active processor; on_failure keys off this
         self._retire(processor)
         events.append((processor, reason))
@@ -530,11 +604,18 @@ class Bridge:
             return None
         return dry_block(self._history[index][1])
 
+    def _zeroed(self, source: object, tag: int) -> bool:
+        """Whether the active processor's output at tag is known to be zero (it was parked)."""
+        return (source is self._active and self._zero_from is not None and tag >= self._zero_from
+                and (self._zero_to is None or tag < self._zero_to))
+
     def _source_block(self, source: object, tag: int) -> bytes | None:
         if source == SILENCE:
             return ZERO_BLOCK
         if source == DRY:
             return self._dry_block(tag)
+        if self._zeroed(source, tag):
+            return ZERO_BLOCK
         return source.block(tag, BLOCK_FRAMES)  # type: ignore[union-attr]
 
     def _source_covers(self, source: object, tag: int) -> bool:
@@ -542,6 +623,8 @@ class Bridge:
             return True
         if source == DRY:
             return tag < 0 or (bool(self._history) and self._history[0][0] <= tag < self._frames_in)
+        if self._zeroed(source, tag):
+            return True
         return source.covers(tag, BLOCK_FRAMES)  # type: ignore[union-attr]
 
     def _check_failures(self, events: list) -> None:
@@ -630,17 +713,46 @@ class Bridge:
                     tag = self._frames_in
                     self._frames_in += BLOCK_FRAMES
                     self._history.append((tag, block, time.monotonic()))
+                    silent = block == ZERO_IN_BLOCK
+                    if self._parked is not None and (not silent or self._unpark_requested):
+                        self._unpark(tag)
+                    self._silent_blocks = self._silent_blocks + 1 if silent else 0
                     for processor in (self._active, self._incoming):
-                        if isinstance(processor, Processor):
+                        if isinstance(processor, Processor) and processor is not self._parked:
                             processor.feed(block)
                     if self._pending is not None:
                         pending, self._pending = self._pending, None
                         pending.register(tag)
                         self._incoming = pending
                         pending.feed(block)
+                    self._park_if_idle(tag + BLOCK_FRAMES)
                     self._cond.notify_all()
         except BaseException as exc:  # Liquidsoap closed
             self._set_fatal(exc)
+
+    def _park_if_idle(self, next_tag: int) -> None:
+        """Park the active processor once the input has been silent long enough. Caller holds the lock."""
+        active = self._active
+        if (self._parked is None and self._silent_blocks >= self._idle_blocks and isinstance(active, Processor)
+                and self._pending is None and self._incoming is None and self._xfade is None):
+            self._parked = active
+            # Its output is zero from the middle of the silent stretch on. The frames it still holds
+            # inside, up to its latency before next_tag, are never produced while it is parked.
+            self._zero_from = next_tag - self._idle_blocks // 2 * BLOCK_FRAMES
+            self._zero_to = None
+            log(f"{active.label} parked: the input has been silent for {self._silent_blocks * BLOCK_FRAMES / SAMPLE_RATE:.1f} s")
+
+    def _unpark(self, tag: int) -> None:
+        """Resume feeding the parked processor with the input block at tag. Caller holds the lock."""
+        processor = self._parked
+        assert processor is not None
+        processor.resume_at(tag)
+        self._parked = None
+        self._unpark_requested = False
+        self._zero_to = tag
+        self._late_since = None
+        self._silent_blocks = 0  # park again only after another idle period
+        log(f"{processor.label} resumed")
 
     def _wake(self) -> None:
         with self._cond:

@@ -208,6 +208,10 @@ live. After editing `processing.liq`, `audio.yml` or `spotify.yml`, run
   time and passes each block on as soon as the processor has produced it. A block the
   processor hasn't produced 250 ms after it arrived is played unprocessed instead, and a
   processor that produces nothing for a second is replaced.
+- While the input is digital silence (every sample zero), the processed output is zero
+  too. After 10 s of it the bridge stops feeding the processor, which stays running and
+  idle, and writes zeros for it. The stream keeps running, and the processor resumes on
+  the first block that isn't silent, a graph swap or a live parameter change.
 
 **Changing the processing graph**
 

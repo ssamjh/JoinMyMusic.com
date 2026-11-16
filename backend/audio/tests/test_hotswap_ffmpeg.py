@@ -32,7 +32,9 @@ import run as production  # noqa: E402
 FFMPEG = shutil.which("ffmpeg")
 SAMPLE_RATE = 44_100
 BLOCK = B.BLOCK_FRAMES
-ONSET = SAMPLE_RATE * 3 // 10  # input frame where the tone starts, before the swap
+# Input frame where the tone starts: after the first processor has started (which can take a
+# few hundred ms from a cold cache), so the onset measures processing latency, and before the swap.
+ONSET = SAMPLE_RATE
 SWAP_AT = 3.0  # seconds after the start: the replacement is offered here
 END_AT = 7.5  # seconds after the start: the stream stops here
 
@@ -159,7 +161,7 @@ class HotSwapFFmpegTest(unittest.TestCase):
             self.assertGreater(after - before, -12.0, "the level dropped further than the makeup change explains")
 
             # No gap: the 40 ms RMS never collapses while the tone plays, across the swap.
-            span_start, span_end = int(1.0 * SAMPLE_RATE), int(6.8 * SAMPLE_RATE)
+            span_start, span_end = int(1.5 * SAMPLE_RATE), int(6.8 * SAMPLE_RATE)
             step = 4 * BLOCK
             rms = [level_db(left, i, i + step) for i in range(span_start, span_end - step, step)]
             median = sorted(rms)[len(rms) // 2]

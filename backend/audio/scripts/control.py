@@ -423,6 +423,7 @@ class LiveControl:
         self._source = source
         self._options = options
         self._transport = None
+        self.wake: Callable[[], None] | None = None  # resumes a processor the bridge has parked
         self._lock = threading.Lock()
         self._bypass = False
         self._agc_bypass = False
@@ -576,6 +577,8 @@ class LiveControl:
     def _send(self, command: str) -> None:
         if self._transport is None:
             raise ApiError(503, "live control is unavailable")
+        if self.wake is not None:
+            self.wake()  # FFmpeg answers only while it reads input
         try:
             reply = self._transport.request(command)
         except TransportError as exc:
@@ -1336,6 +1339,8 @@ class GraphController:
         self._committed_once = False
         self._recovering = False
         bridge.on_failure = self._on_failure  # type: ignore[attr-defined]
+        if self._live is not None:
+            self._live.wake = bridge.wake_processor  # type: ignore[attr-defined]
 
     # -- lifecycle ---------------------------------------------------------
 

@@ -92,6 +92,7 @@ class FakeBridge:
         self.on_failure = None
         self.active = False
         self.fail_next: str | None = None
+        self.wakes = 0
 
     def wait_retired(self, timeout: float) -> None:
         return None
@@ -108,6 +109,9 @@ class FakeBridge:
 
     def active_is_processor(self) -> bool:
         return self.active
+
+    def wake_processor(self) -> None:
+        self.wakes += 1
 
     def fail_active(self, processor: FakeProcess, reason: str) -> None:
         """What the bridge does when the running processor dies."""

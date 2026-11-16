@@ -31,9 +31,9 @@ acrossover=split=100|400|1600|6000:order=4th[b0][b1][b2][b3][b4];
 
 # Per-band compression: 4.75:1 with a 4 dB knee, attacks of 39-51 ms, releases of 375-425 ms.
 # Each band has a fast limiter (5 ms attack, 50 ms release) at about -14 to -15 dBFS.
-# Band 0 also gets a soft clipper (about -7.5 dB threshold, 4x oversampling) for bass.
+# Band 0 also gets a soft clipper (about -7.5 dB threshold, 2x oversampling) for bass.
 # Band gains: +6.8, +1.6, -1.3, -0.1 and 0 dB.
-[b0]acompressor@band0=threshold=0.1738:ratio=4.75:attack=39:release=375:knee=4,asoftclip@band0clip=threshold=0.42:oversample=4,alimiter@band0lim=limit=0.2046:attack=5:release=50:level=false,volume@band0gain=6.8dB[c0];
+[b0]acompressor@band0=threshold=0.1738:ratio=4.75:attack=39:release=375:knee=4,asoftclip@band0clip=threshold=0.42:oversample=2,alimiter@band0lim=limit=0.2046:attack=5:release=50:level=false,volume@band0gain=6.8dB[c0];
 [b1]acompressor@band1=threshold=0.1318:ratio=4.75:attack=44:release=425:knee=4,alimiter@band1lim=limit=0.1862:attack=5:release=50:level=false,volume@band1gain=1.6dB[c1];
 [b2]acompressor@band2=threshold=0.1:ratio=4.75:attack=48:release=425:knee=4,alimiter@band2lim=limit=0.1905:attack=5:release=50:level=false,volume@band2gain=-1.3dB[c2];
 [b3]acompressor@band3=threshold=0.1202:ratio=4.75:attack=48:release=425:knee=4,alimiter@band3lim=limit=0.1950:attack=5:release=50:level=false,volume@band3gain=-0.1dB[c3];
@@ -45,5 +45,5 @@ acrossover=split=100|400|1600|6000:order=4th[b0][b1][b2][b3][b4];
 # Output makeup gain (+11 dB, sets loudness), soft clipper, then the final peak limiter
 # (-0.45 dBFS ceiling, matching the safety limiter; 1 ms attack, 60 ms release). The limiter works on sample
 # peaks, so true peaks can sit slightly above its ceiling.
-volume@makeup=11dB,asoftclip@clip=threshold=0.95:oversample=4,
+volume@makeup=11dB,asoftclip@clip=threshold=0.95:oversample=2,
 alimiter@final=limit=0.95:attack=1:release=60:level=false[proc]
