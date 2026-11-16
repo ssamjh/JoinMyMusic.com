@@ -7,6 +7,13 @@
 settings.log.stdout.set(false)
 settings.log.file.set(false)
 
+# One scheduler queue of each kind. The input and output pipes are serviced by these
+# queues; with the default pool each read or write can wake a different thread, and the
+# handoffs (thousands per second with the VBAN input's small packets) cost more CPU than
+# the audio itself. One of each keeps the same work on fewer threads.
+settings.scheduler.generic_queues.set(1)
+settings.scheduler.non_blocking_queues.set(1)
+
 input_fifo = getenv(default="/run/audio/liquidsoap-input.pcm", "RADIO_INPUT_FIFO")
 raw = input.external.rawaudio(
   id="jmm_pcm",
