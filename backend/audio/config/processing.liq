@@ -141,6 +141,7 @@ monitor_fifo = getenv("MONITOR_INPUT_FIFO")
 if monitor_fifo != "" then
   ignore(output.external(
     id="jmm_monitor",
+    flush=true,
     %wav(header=false, samplesize=16, samplerate=44100, channels=2),
     "cat > #{string.quote(monitor_fifo)}",
     radio
@@ -213,7 +214,9 @@ link_headroom_db = -12.0
 radio = amplify(lin_of_dB(link_headroom_db), radio)
 
 # header=false makes this an interleaved 44.1 kHz stereo s16le stream on stdout.
+# flush=true writes every frame; unflushed, a 64 KiB buffer sends the audio in 0.37 s bursts.
 output.external(
+  flush=true,
   %wav(header=false, samplesize=16, samplerate=44100, channels=2),
   "cat",
   radio
