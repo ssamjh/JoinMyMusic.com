@@ -252,16 +252,16 @@ class GraphControllerTest(unittest.TestCase):
     def test_file_change_is_applied_once_it_settles_and_bad_changes_are_not(self):
         controller, bridge, _ = self.started()
         offers = len(bridge.offers)
-        self.path.write_text(with_ratio(self.source, "2"), encoding="utf-8")
+        self.path.write_text(with_ratio(self.source, "3"), encoding="utf-8")
         self.wait_for(lambda: len(bridge.offers) > offers, "a settled file change was not applied")
-        self.assertIn("ratio=2", controller.state()["text"])
+        self.assertIn("ratio=3", controller.state()["text"])
         self.assertEqual(controller.state()["origin"], "file")
 
         offers = len(bridge.offers)
         self.path.write_text(self.source.replace("[proc]", "[proc"), encoding="utf-8")
         self.wait_for(lambda: controller.swap_state()["state"] == "error", "a broken file was not reported")
         self.assertEqual(len(bridge.offers), offers)
-        self.assertIn("ratio=2", controller.state()["text"], "the running graph must not change")
+        self.assertIn("ratio=3", controller.state()["text"], "the running graph must not change")
 
     def test_failed_processor_is_restarted_with_the_running_graph_and_live_values(self):
         controller, bridge, session = self.started()
