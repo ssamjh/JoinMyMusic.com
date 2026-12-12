@@ -67,6 +67,19 @@ def make_fake_liquidsoap(directory: Path) -> Path:
     return executable
 
 
+def isolated_paths(work: Path) -> dict[str, str]:
+    """FIFOs, socket and control port for one run.py process, so it needs no /run/audio and runs beside others."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    return {
+        "MIC_INPUT_FIFO": str(work / "mic-in.pcm"),
+        "MONITOR_INPUT_FIFO": str(work / "monitor-input.pcm"),
+        "LIQUIDSOAP_SOCKET": str(work / "liquidsoap.sock"),
+        "CONTROL_PORT": str(port),
+    }
+
+
 class PipelineRuntimeTest(unittest.TestCase):
     def test_paces_audio_keeps_silence_and_reopens_fifo_on_shutdown(self):
         with tempfile.TemporaryDirectory(prefix="jmm-pipeline-") as temp:
@@ -117,6 +130,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                     "LIQUIDSOAP_BIN": str(liquidsoap),
                     "RADIO_LIQ_PATH": str(RADIO_SCRIPT),
                     "RADIO_INPUT_FIFO": str(work / "liquidsoap-input.pcm"),
+                    **isolated_paths(work),
                     "LIBRESPOT_BIN": str(librespot),
                     "LIBRESPOT_CONFIG_DIR": str(work / "state"),
                     "VBAN_EMITTER_BIN": str(vban),
@@ -260,6 +274,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                     "LIQUIDSOAP_BIN": str(make_fake_liquidsoap(work)),
                     "RADIO_LIQ_PATH": str(RADIO_SCRIPT),
                     "RADIO_INPUT_FIFO": str(work / "liquidsoap-input.pcm"),
+                    **isolated_paths(work),
                     "LIBRESPOT_BIN": str(librespot),
                     "LIBRESPOT_CONFIG_DIR": str(work / "state"),
                     "SPOTIFY_CONFIG_SOURCE": str(config_source),
@@ -364,6 +379,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                     "LIQUIDSOAP_BIN": str(liquidsoap),
                     "RADIO_LIQ_PATH": str(RADIO_SCRIPT),
                     "RADIO_INPUT_FIFO": str(work / "liquidsoap-input.pcm"),
+                    **isolated_paths(work),
                     "LIBRESPOT_BIN": str(work / "missing-librespot"),
                     "LIBRESPOT_CONFIG_DIR": str(work / "state"),
                     "SPOTIFY_CONFIG_SOURCE": str(config),
@@ -444,6 +460,8 @@ class PipelineRuntimeTest(unittest.TestCase):
             )
             vban_fifo = work / "vban.pcm"
             os.mkfifo(vban_fifo)
+            monitor_fd = os.open(os.devnull, os.O_WRONLY)  # the encoder always writes its monitor output to an fd
+            self.addCleanup(os.close, monitor_fd)
             env = os.environ.copy()
             env.update(
                 {
@@ -462,7 +480,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                 with patch.dict(os.environ, env, clear=False):
                     vban_config = runtime.load_vban_config()
                     emitter_args = runtime.vban_args(vban_config)
-                    args = runtime.encoder_args(vban_enabled=True)
+                    args = runtime.encoder_args(vban_enabled=True, monitor_fd=monitor_fd)
             finally:
                 sys.path.remove(str(RUNNER.parent))
                 sys.modules.pop("run", None)
@@ -480,6 +498,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                 args,
                 stdin=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                pass_fds=(monitor_fd,),
             )
             samples = bytearray()
             for sample_index in range(22_050):
@@ -574,6 +593,7 @@ class PipelineRuntimeTest(unittest.TestCase):
                     "LIQUIDSOAP_BIN": str(liquidsoap),
                     "RADIO_LIQ_PATH": str(RADIO_SCRIPT),
                     "RADIO_INPUT_FIFO": str(work / "liquidsoap-input.pcm"),
+                    **isolated_paths(work),
                     "LIBRESPOT_BIN": str(librespot),
                     "LIBRESPOT_CONFIG_DIR": str(work / "state"),
                     "PID_FILE": str(librespot_pid),

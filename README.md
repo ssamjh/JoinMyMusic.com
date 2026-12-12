@@ -196,8 +196,9 @@ live. After editing `processing.liq`, `audio.yml` or `spotify.yml`, run
   material and holds it during silence, so quiet passages and pauses aren't pumped up.
   Its rates, range and thresholds are named settings at the top of the AGC section.
 - The processor is an FFmpeg process that runs the five-band broadcast chain from
-  `processing.ffmpeg`: noise gate, compressor, EQ, five-band compression and limiting,
-  and a final clipper and limiter. It adds back the 12 dB that Liquidsoap removed and
+  `processing.ffmpeg`: phase rotator, noise gate, compressor, rumble filter and EQ,
+  de-esser, five-band processing (mono bass, a slow leveller, then compression and
+  limiting per band), and a final clipper and oversampled true-peak limiter. It adds back the 12 dB that Liquidsoap removed and
   writes float samples, so nothing clips before the encoder.
 - The encoder is a second FFmpeg process that runs for the life of the service. It
   applies `RADIO_FILTER` and the 0.95 safety limiter, then encodes stereo AAC once for
@@ -340,6 +341,12 @@ cd backend/audio
 uv run python -m unittest discover -s tests -v    # on a Linux host
 python3 -m unittest discover -s tests -v          # inside the image
 ```
+
+`backend/audio/tools/test.sh` runs the whole suite in parallel inside the image (one
+process per test, so the wall time is that of the slowest test) and exits non-zero on any
+failure. It copies the sources into the container, so run it from a Docker host
+(`JMM_IMAGE` picks the image; arguments such as `test_bridge` or `-j 4` go to
+`tools/run_tests.py`).
 
 They cover the supervisor (silence, pauses, shutdown, config validation), the
 processing chain (loudness, peak ceiling, latency), both AAC outputs, server outages

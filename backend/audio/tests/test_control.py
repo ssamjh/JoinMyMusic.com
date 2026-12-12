@@ -106,14 +106,16 @@ class GraphParsingTest(unittest.TestCase):
 
     def test_every_adjustable_filter_is_named_and_unnamed_ones_are_not(self):
         expected = {
-            "agate@gate", "acompressor@wide", "equalizer@sub", "equalizer@air", "treble@shelf",
-            "acompressor@band0", "acompressor@band1", "acompressor@band2", "acompressor@band3", "acompressor@band4",
+            "allpass@rotate1", "allpass@rotate2", "agate@gate", "acompressor@wide", "highpass@rumble1",
+            "highpass@rumble2", "equalizer@sub", "equalizer@air", "treble@shelf", "adynamicequalizer@deess",
+            "acompressor@band0slow", "acompressor@band1slow", "acompressor@band2slow", "acompressor@band3slow",
+            "acompressor@band4slow", "acompressor@band0", "acompressor@band1", "acompressor@band2", "acompressor@band3", "acompressor@band4",
             "asoftclip@band0clip", "alimiter@band0lim", "alimiter@band1lim", "alimiter@band2lim",
             "alimiter@band3lim", "alimiter@band4lim", "volume@band0gain", "volume@band1gain",
             "volume@band2gain", "volume@band3gain", "volume@makeup", "asoftclip@clip", "alimiter@final",
         }
         self.assertEqual(set(self.filters), expected)
-        self.assertNotIn("volume@", next(iter(self.filters)))  # the first filter is the gate
+        self.assertNotIn("volume@", next(iter(self.filters)))  # the headroom volume stays unnamed
 
     def test_numeric_options_only_and_dB_values_become_linear(self):
         sub = self.filters["equalizer@sub"]
@@ -455,7 +457,7 @@ class HttpApiTest(unittest.TestCase):
         self.assertTrue(state["control"])
         self.assertFalse(state["bypass"])
         ids = [item["id"] for item in state["filters"]]
-        self.assertEqual(ids[0], "agate@gate")
+        self.assertEqual(ids[0], "allpass@rotate1")
         self.assertEqual(ids[-1], "alimiter@final")
         makeup = next(item for item in state["filters"] if item["id"] == "volume@makeup")
         volume = makeup["params"][0]
@@ -535,7 +537,7 @@ class HttpApiTest(unittest.TestCase):
         self.assertTrue(content_type.startswith("text/plain"))
         text = data.decode("utf-8")
         self.assertIn("acompressor@wide=threshold=0.316:ratio=2.5:", text)
-        self.assertIn("# Two peaking EQ bands", text)
+        self.assertIn("# Noise gate:", text)
 
     def test_meters_stream_columns_as_sse(self):
         for _ in range(4):
@@ -797,7 +799,10 @@ class ListenFeedTest(unittest.TestCase):
         self.assertFalse(pump.is_alive())
         self.assertEqual(bytes(heard[:len(payload)]), payload)  # the input, in order, before processing
         self.assertEqual(len(heard) % control.FRAME_BYTES, 0)
-        self.assertEqual(bytes(received), bytes(heard))  # listeners hear exactly the blocks Liquidsoap gets
+        # Listeners hear the blocks Liquidsoap gets, in order. The block being sent when the pump stops
+        # is offered first and may not be written, so listeners can hear up to one block more.
+        self.assertTrue(bytes(heard).startswith(bytes(received)))
+        self.assertLessEqual(len(heard) - len(received), runtime.BLOCK_BYTES)
 
     def test_listen_endpoint_streams_the_input_until_the_client_leaves(self):
         live = LiveControl(parse_named_filters(processing_graph(), static_options), PROCESSING.read_text(encoding="utf-8"), static_options)
@@ -817,6 +822,7 @@ class ListenFeedTest(unittest.TestCase):
             payload = bytes(range(16))
             feed.push(payload)
             self.assertEqual(response.read(16), payload)
+            response.close()  # an HTTP/1.0 response owns the socket; conn.close() alone leaves it open
             conn.close()
             deadline = time.monotonic() + 5
             while feed._listeners and time.monotonic() < deadline:

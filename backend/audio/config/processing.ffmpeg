@@ -1,51 +1,68 @@
-# Five-band broadcast-style radio processing for FFmpeg 5.1. Read by scripts/run.py.
+# Five-band broadcast-style radio processing for FFmpeg 9.1. Read by scripts/run.py.
 # Comment lines start with '#'; run.py drops whole-line comments and blank lines before
 # passing the graph to FFmpeg, so comments must stay on their own lines.
 #
 # Contract: the graph reads the Liquidsoap PCM as [0:a:0] (44.1 kHz stereo s16)
 # and must end with the label [proc]. It runs in the processor, an FFmpeg process that
-# writes float frames. The encoder then applies RADIO_FILTER (optional), the 0.95 safety
-# limiter, the AAC split and VBAN if enabled.
+# writes float frames, one output frame per input frame. The encoder then applies
+# RADIO_FILTER (optional), the 0.95 safety limiter, the AAC split and VBAN if enabled.
 # Changes to this file apply live: the processor is replaced without restarting the stream.
 # Filters named name@label appear in the control UI, where their values can be changed live.
-# volume=12dB (link headroom), acrossover and amix stay unnamed.
+# volume=12dB (link headroom), acrossover, pan (mono bass), amix and aresample stay unnamed.
 #
-# Crossovers: 100 / 400 / 1600 / 6000 Hz, 4th-order Linkwitz-Riley (five bands).
-# The values below were tuned by ear and by measurement.
+# Order: phase rotator, gate, wideband compressor, rumble filter and EQ, de-esser,
+# five-band split (100 / 400 / 1600 / 6000 Hz, 4th-order Linkwitz-Riley), per band a slow
+# leveller then a fast compressor and limiter, sum, makeup, soft clipper and an
+# oversampled (true-peak) final limiter.
+# The values below were tuned by ear and by measurement (tools/processing_lab.py).
 
 # Undo the -12 dB headroom that Liquidsoap applies upstream, in floating point first.
+# Phase rotator: two 2nd-order allpass filters at 200 Hz. Voices have lopsided waveforms;
+# rotating the phase evens out their positive and negative peaks, so the limiters work less.
+[0:a:0]volume=12dB,
+allpass@rotate1=f=200:t=q:w=0.7,allpass@rotate2=f=200:t=q:w=0.7,
 # Noise gate: expands (4:1) signal below about -50 dBFS, by up to 24 dB, with a 10 ms
 # attack and 250 ms release.
-[0:a:0]volume=12dB,
 agate@gate=threshold=0.00316:ratio=4:range=0.063:attack=10:release=250,
 # The slow gated input AGC runs before this graph, in config/processing.liq.
 # Wideband compressor: threshold -10 dBFS, 2:1, 50 ms attack, 435 ms release, 6 dB knee.
 # The gentle ratio leaves density to the band compressors, so kicks do not pump the mids.
 acompressor@wide=threshold=0.316:ratio=2:attack=50:release=435:knee=6:makeup=1,
-# Two peaking EQ bands (Q 1): +4.2 dB at 26 Hz and +3.8 dB at 10.7 kHz.
-equalizer@sub=f=26:t=q:w=1:g=4.2,
+# Rumble filter: two 2nd-order high-passes at 25 Hz (4th order, 24 dB/octave), so subsonic
+# energy does not use up headroom. Then two peaking EQ bands (Q 1): +3 dB at 50 Hz and
+# +3.8 dB at 10.7 kHz.
+highpass@rumble1=f=25:t=q:w=0.707,highpass@rumble2=f=25:t=q:w=0.707,
+equalizer@sub=f=50:t=q:w=1:g=3,
 equalizer@air=f=10700:t=q:w=1:g=3.8,
 # High shelf: -1.9 dB from 3 kHz up.
 treble@shelf=g=-1.9:f=3000,
+# De-esser: a dynamic EQ that cuts around 7 kHz (2:1, up to 6 dB) only while the 7 kHz
+# region is above the threshold (linear level 0.04), with a 2 ms attack and 60 ms release.
+adynamicequalizer@deess=threshold=0.04:dfrequency=7000:dqfactor=1.5:tfrequency=7000:tqfactor=1:attack=2:release=60:ratio=2:range=6:mode=cutabove,
 # Five-band split, fourth-order Linkwitz-Riley.
 acrossover=split=100|400|1600|6000:order=4th[b0][b1][b2][b3][b4];
 
+# Band 0 (below 100 Hz) is summed to mono: tighter bass, and no bass in the side channel.
+# Each band first has a slow leveller (half the band compressor's threshold, 3:1, 1 s attack,
+# 2.5 s release, 6 dB knee) that evens out the tonal balance from song to song, so the fast
+# stage after it works less.
 # Per-band compression: 4.75:1 with a 4 dB knee, attacks of 39-51 ms, releases of 375-425 ms.
 # Each band has a fast limiter (5 ms attack, 50 ms release) at about -14 to -15 dBFS.
 # Band 0 also gets a soft clipper (about -7.5 dB threshold, 2x oversampling) for bass.
 # Both soft clippers use the quintic curve: nearly linear at low levels, so only peaks are shaped.
-# Band gains: +6.8, +1.6, -1.3, -0.1 and 0 dB.
-[b0]acompressor@band0=threshold=0.1738:ratio=4.75:attack=39:release=375:knee=4,asoftclip@band0clip=type=quintic:threshold=0.42:oversample=2,alimiter@band0lim=limit=0.2046:attack=5:release=50:level=false,volume@band0gain=6.8dB[c0];
-[b1]acompressor@band1=threshold=0.1318:ratio=4.75:attack=44:release=425:knee=4,alimiter@band1lim=limit=0.1862:attack=5:release=50:level=false,volume@band1gain=1.6dB[c1];
-[b2]acompressor@band2=threshold=0.1:ratio=4.75:attack=48:release=425:knee=4,alimiter@band2lim=limit=0.1905:attack=5:release=50:level=false,volume@band2gain=-1.3dB[c2];
-[b3]acompressor@band3=threshold=0.1202:ratio=4.75:attack=48:release=425:knee=4,alimiter@band3lim=limit=0.1950:attack=5:release=50:level=false,volume@band3gain=-0.1dB[c3];
-[b4]acompressor@band4=threshold=0.1202:ratio=4.75:attack=51:release=410:knee=4,alimiter@band4lim=limit=0.1738:attack=5:release=50:level=false[c4];
+# Band gains: +7.8, +1.6, -1.3, -0.1 and 0 dB.
+[b0]pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1,acompressor@band0slow=threshold=0.0869:ratio=3:attack=1000:release=2500:knee=6,acompressor@band0=threshold=0.1738:ratio=4.75:attack=39:release=375:knee=4,asoftclip@band0clip=type=quintic:threshold=0.42:oversample=2,alimiter@band0lim=limit=0.2046:attack=5:release=50:level=false,volume@band0gain=7.8dB[c0];
+[b1]acompressor@band1slow=threshold=0.0659:ratio=3:attack=1000:release=2500:knee=6,acompressor@band1=threshold=0.1318:ratio=4.75:attack=44:release=425:knee=4,alimiter@band1lim=limit=0.1862:attack=5:release=50:level=false,volume@band1gain=1.6dB[c1];
+[b2]acompressor@band2slow=threshold=0.05:ratio=3:attack=1000:release=2500:knee=6,acompressor@band2=threshold=0.1:ratio=4.75:attack=48:release=425:knee=4,alimiter@band2lim=limit=0.1905:attack=5:release=50:level=false,volume@band2gain=-1.3dB[c2];
+[b3]acompressor@band3slow=threshold=0.0601:ratio=3:attack=1000:release=2500:knee=6,acompressor@band3=threshold=0.1202:ratio=4.75:attack=48:release=425:knee=4,alimiter@band3lim=limit=0.1950:attack=5:release=50:level=false,volume@band3gain=-0.1dB[c3];
+[b4]acompressor@band4slow=threshold=0.0601:ratio=3:attack=1000:release=2500:knee=6,acompressor@band4=threshold=0.1202:ratio=4.75:attack=51:release=410:knee=4,alimiter@band4lim=limit=0.1738:attack=5:release=50:level=false[c4];
 
 # Sum the five bands at unity gain.
 [c0][c1][c2][c3][c4]amix=inputs=5:normalize=0:duration=longest,
 
-# Output makeup gain (+9.9 dB, sets loudness), soft clipper, then the final peak limiter
-# (-1 dBFS ceiling, below the safety limiter for AAC headroom; 1 ms attack, 60 ms release). The limiter works on sample
-# peaks, so true peaks can sit slightly above its ceiling.
-volume@makeup=9.9dB,asoftclip@clip=type=quintic:threshold=0.95:oversample=2,
-alimiter@final=limit=0.89:attack=1:release=60:level=false[proc]
+# Output makeup gain (+11.4 dB, sets loudness), soft clipper, then the final peak limiter
+# (-1 dBFS ceiling, below the safety limiter for AAC headroom; 1 ms attack, 60 ms release).
+# The limiter runs at 4x the sample rate (176.4 kHz), so it also catches the peaks between
+# samples (true peaks) that would otherwise overload the AAC encoder.
+volume@makeup=11.4dB,asoftclip@clip=type=quintic:threshold=0.95:oversample=2,
+aresample=176400,alimiter@final=limit=0.89:attack=1:release=60:level=false,aresample=44100[proc]

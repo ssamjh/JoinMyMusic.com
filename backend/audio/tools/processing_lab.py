@@ -2,7 +2,7 @@
 """Processing lab: synthesise test programme, run filter chains, measure results.
 
 Stdlib only, plus the ffmpeg binary. Run inside the project image through
-tools/lab.sh so FFmpeg 5.1 matches production. Paths are
+tools/lab.sh so FFmpeg 9.1 matches production. Paths are
 relative to backend/audio (the container's working directory) or absolute.
 
   gen [OUTDIR]                           synthesise programme.wav + segments.json

@@ -133,7 +133,8 @@ the image):
 
 ```bash
 cd backend/audio
-python3 -m unittest discover -s tests -v
+tools/test.sh                              # whole suite in parallel, in the image (about 15 s)
+python3 -m unittest discover -s tests -v   # serial, inside the image
 ```
 
 ## Verification
