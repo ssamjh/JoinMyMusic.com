@@ -191,15 +191,18 @@ live. After editing `processing.liq`, `audio.yml` or `spotify.yml`, run
   (`vban_receiver.trim_db`, default -6 dB) and the optional microphone (`mic.trim_db`,
   default -6 dB). The live inputs form one bus; while it is live, Spotify is ducked by
   `live_input.duck_db` (default -10 dB; 0 turns ducking off). Then it applies the input AGC:
-  a gated leveler that moves its gain at fixed
-  dB-per-second rates toward a target RMS level. It won't raise the gain for quiet
+  a gated leveler that reduces gain by up to 1.2 dB/s and raises it by up to
+  1.5 dB/s toward a target of -13 dBFS RMS. It won't raise the gain for quiet
   material and holds it during silence, so quiet passages and pauses aren't pumped up.
   Its rates, range and thresholds are named settings at the top of the AGC section.
 - The processor is an FFmpeg process that runs the five-band broadcast chain from
   `processing.ffmpeg`: phase rotator, noise gate, compressor, rumble filter and EQ,
   de-esser, five-band processing (mono bass, a slow leveller, then compression and
-  limiting per band), and a final clipper and oversampled true-peak limiter. It adds back the 12 dB that Liquidsoap removed and
-  writes float samples, so nothing clips before the encoder.
+  limiting per band), and a final soft clipper and oversampled limiter. The processor
+  restores the 12 dB of link headroom before processing. Each band uses 2:1 slow
+  levelling and 3:1 compression. The limiter runs at 4× the sample rate with a
+  -1.7 dBFS ceiling to leave room for peak growth during AAC encoding. The processor
+  sends floating-point samples to the encoder.
 - The encoder is a second FFmpeg process that runs for the life of the service. It
   applies `RADIO_FILTER` and the 0.95 safety limiter, then encodes stereo AAC once for
   both servers.
@@ -215,6 +218,17 @@ live. After editing `processing.liq`, `audio.yml` or `spotify.yml`, run
   the first block that isn't silent, a graph swap or a live parameter change.
 
 **Changing the processing graph**
+
+To measure a change in the audio image, run these commands from `backend/audio`.
+The `--production` option applies the configured Spotify trim and enables the input
+AGC. Reuse the same input WAV when comparing graphs.
+
+```sh
+sh tools/lab.sh gen
+sh tools/lab.sh liq --production --in .lab/material/programme.wav --out .lab/material/input.wav
+sh tools/lab.sh run --in .lab/material/input.wav --out .lab/material/processed.wav
+sh tools/lab.sh encode .lab/material/processed.wav
+```
 
 - Saving `config/processing.ffmpeg`, or applying a graph in the admin monitor, starts a
   new processor. It warms up on the live input for one second, then crossfades to it

@@ -7,7 +7,7 @@ relative to backend/audio (the container's working directory) or absolute.
 
   gen [OUTDIR]                           synthesise programme.wav + segments.json
   run [--filter-script F] --in W --out W  processing.ffmpeg graph + production tail (scripts/run.py)
-  liq --in W --out W [--script S]        Liquidsoap passthrough via the test harness
+  liq --in W --out W [--production] [--script S] Liquidsoap with optional configured trim and AGC
   measure W [--ref R] [--json]           loudness, bands, width, sections, latency
   compare A B [--json]                   two files side by side
   encode W [--bitrate 256k]              AAC (ADTS) round trip with decoded true peak
@@ -206,7 +206,10 @@ def cmd_liq(args: argparse.Namespace) -> int:
     if harness.LIQUIDSOAP is None:
         raise SystemExit("liquidsoap not found; run inside the project image")
     case = harness.LiquidsoapProcessingTest("run_processor")
-    out_samples, seconds = case.run_processor(read_pcm(args.inp))
+    if args.production:
+        os.environ.setdefault("AUDIO_CONFIG_PATH", str(ROOT / "config" / "audio.yml"))
+        os.environ["SPOTIFY_TRIM_DB"] = str(production_module().load_spotify_trim_db())
+    out_samples, seconds = case.run_processor(read_pcm(args.inp), agc=args.production)
     if sys.byteorder == "big":
         out_samples.byteswap()
     write_wav(args.out, out_samples.tobytes())
@@ -434,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--in", dest="inp", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--script", type=Path, default=ROOT / "config" / "processing.liq")
+    p.add_argument("--production", action="store_true", help="use the configured Spotify trim and enable AGC")
     p.set_defaults(func=cmd_liq)
 
     p = sub.add_parser("measure", help="measure a WAV, optionally against a reference")

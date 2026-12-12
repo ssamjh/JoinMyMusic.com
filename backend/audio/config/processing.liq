@@ -164,7 +164,7 @@ end
 agc_target_db = -13.0
 agc_range_db = 15.0
 agc_attack_db_s = 1.2
-agc_release_db_s = 2.0
+agc_release_db_s = 1.5
 agc_gate_db = -30.0
 agc_freeze_db = -50.0
 agc_window = 0.3

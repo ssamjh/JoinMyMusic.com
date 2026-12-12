@@ -306,13 +306,16 @@ class LiquidsoapProcessingTest(unittest.TestCase):
         self.assertEqual(max((abs(value) for value in output), default=0), 0)
 
     def test_agc_lifts_quiet_input_and_keeps_silence_silent(self):
-        # -24 dBFS peak tone: -39 dBFS RMS after the -12 dB trim, above the -45 dB freeze threshold.
+        # -39 dBFS RMS after trim, above the -43 dB gate and below the target.
         source = tone(8.0, 440.0, 0.063) + silence(1.5)
         output, _ = self.run_processor(source, agc=True)
         offset = max(0, self.output_offset(output, 0.0))
         in_db = rms_db(channel_rms(pcm_samples(source), round(6.0 * SAMPLE_RATE), SAMPLE_RATE, 0)) + SPOTIFY_TRIM_DB + LINK_HEADROOM_DB
         out_db = rms_db(channel_rms(output, offset + round(6.0 * SAMPLE_RATE), SAMPLE_RATE, 0))
         self.assertGreaterEqual(out_db - in_db, 8.0, "the input AGC did not lift a quiet input")
+        early_db = rms_db(channel_rms(output, offset + SAMPLE_RATE, SAMPLE_RATE, 0))
+        self.assertAlmostEqual((out_db - early_db) / 5, 1.5, delta=0.15,
+                               msg="AGC recovery should raise sustained quiet audio by 1.5 dB/s")
         tail = channel_rms(output, offset + round(8.6 * SAMPLE_RATE), round(0.6 * SAMPLE_RATE), 0)
         self.assertEqual(tail, 0.0, "digital silence was not kept silent")
 
@@ -441,14 +444,23 @@ class FFmpegProcessingTest(unittest.TestCase):
         with patch.dict(os.environ, {"RADIO_FILTER": "anull"}):
             self.assertIn("[proc]anull,alimiter=limit=0.95", self.runner.audio_filtergraph(False))
 
+    def test_equal_level_tones_stay_balanced_across_bands(self):
+        # Probe each band separately below heavy compression. Include the bass
+        # clipper and crossover losses when checking the effective gain.
+        levels = {}
+        for frequency in (60, 220, 880, 3100, 8200):
+            output = self.run_chain(tone(2.0, frequency, 0.05))
+            levels[frequency] = rms_db(channel_rms(output, SAMPLE_RATE, SAMPLE_RATE // 2, 0))
+        self.assertLessEqual(max(levels.values()) - min(levels.values()), 3.0, levels)
+
     def test_dense_programme_hits_loudness_window_and_true_peak_ceiling(self):
         source = mixed_tones(12.0, (60.0, 220.0, 880.0, 3100.0, 8200.0), 0.12)
         output = self.run_chain(source)
         loudness, true_peak = self.ebu_summary(output.tobytes())
         self.assertGreaterEqual(loudness, -12.0, f"output too quiet: {loudness:.1f} LUFS")
         self.assertLessEqual(loudness, -4.0, f"output too loud: {loudness:.1f} LUFS")
-        # No inter-sample overs. The final limiter works on sample peaks, so true peaks can sit above its ceiling.
-        self.assertLessEqual(true_peak, 0.0, f"true peak {true_peak:.2f} dBTP exceeds 0 dBTP")
+        # Leave room for peak growth during AAC encoding.
+        self.assertLessEqual(true_peak, -1.0, f"true peak {true_peak:.2f} dBTP exceeds -1 dBTP")
         self.assertGreaterEqual(true_peak - loudness, 4.0, "output is clipped or over-compressed")
         # The limiter sits on 0.95 full scale; a few LSB of overshoot from rounding are allowed.
         self.assertLessEqual(max(abs(value) for value in output), 0.95 * 32767 + 4,

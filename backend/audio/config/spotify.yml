@@ -33,6 +33,9 @@ bitrate: 320
 external_volume: true
 volume_steps: 100
 initial_volume: 100
+normalisation_disabled: false
+normalisation_use_album_gain: false
+normalisation_pregain: 0
 
 # Smooth transitions and Spotify's recommended tracks after the context ends.
 # The crossfade only applies while Automate is on. With Automate off, each song
