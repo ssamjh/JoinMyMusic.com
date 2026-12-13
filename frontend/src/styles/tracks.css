@@ -1,0 +1,426 @@
+/* Track list headings and covers shared by the queue and history. */
+.deck-role, .history-head, .history-toggle {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.next-track-info, .history-tag {
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.history-item { position: relative; display: block; color: var(--fg); isolation: isolate; }
+.history-item:focus-visible { outline: 2px solid var(--highlight); outline-offset: 3px; }
+.history-disc {
+  position: absolute;
+  z-index: 2;
+  overflow: hidden;
+  border-radius: 50%;
+  background:
+    conic-gradient(from -40deg, transparent, #ffffff29 40deg, transparent 80deg 180deg, #ffffff14 220deg, transparent 260deg),
+    repeating-radial-gradient(circle, #121215 0 2px, #0c0c0e 2px 4px);
+}
+.history-art {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  background: transparent;
+  transform: none;
+}
+.history-disc .history-art,
+.history-disc .art-placeholder {
+  transform: rotate(var(--history-art-angle, 0deg));
+}
+.history-disc .art-placeholder {
+  z-index: 0;
+}
+.history-disc .record-overlay {
+  z-index: 2;
+}
+.history-disc .art-sheen {
+  z-index: 3;
+}
+.history-disc .history-record-label {
+  z-index: 4;
+}
+.next-sleeve > img,
+.history-panel .history-sleeve > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* Worn card: a sheen across the front and a darker open edge where the disc comes out. */
+.next-sleeve::after,
+.history-panel .history-sleeve::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, transparent 94%, rgba(0, 0, 0, 0.35)),
+    linear-gradient(120deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 38%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* Up next: one record waiting in the rack, with its details underneath. */
+.next-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  --record-size: calc(var(--deck-size) * .66);
+  width: calc(var(--deck-size) * .84);
+  text-align: center;
+}
+#next-record {
+  position: relative;
+  z-index: 1;
+  width: var(--record-size);
+  height: var(--record-size);
+  transition: opacity 500ms ease;
+}
+#next-record.is-held { visibility: hidden; transition: none; }
+.next-track-info {
+  width: 100%;
+  min-height: 3em;
+  color: var(--muted);
+  font-size: 13px;
+  transition: opacity 500ms ease;
+}
+.next-track-title { color: var(--fg); font-size: 15px; font-weight: 700; }
+.next-track-title, .next-track-artist, .next-track-details {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.next-track-details { margin-top: 4px; font-size: 11px; }
+.next-panel .record-label { transform: rotate(var(--history-art-angle, 0deg)); }
+/* With effects on the next record waits in its sleeve, a bare disc peeking out
+   of the open side. On its turn app.js adds .is-unsleeved: the disc slides out
+   toward the deck as the sleeve fades and the cover appears on the disc, then
+   swapRecords flies it from there (it reads --unsleeve-x). Both stand flat
+   until then; the disc lies back to the platter's angle as it comes out. */
+#next-record .history-item {
+  width: 100%;
+  height: 100%;
+  left: -7%;
+  overflow: visible;
+  border-radius: 0;
+  clip-path: none;
+}
+.next-sleeve {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #2a2a2f, #111114);
+  box-shadow: 0 16px 26px -14px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: opacity 650ms ease 250ms;
+}
+#next-record .history-disc {
+  --unsleeve-x: 0;
+  --next-tilt: 0deg;
+  top: 4%;
+  left: 22%;
+  width: 92%;
+  height: 92%;
+  box-shadow: 0 12px 20px -12px rgba(0, 0, 0, 0.85), inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  transform: translateX(calc(var(--unsleeve-x) * 100%)) perspective(900px) rotateX(var(--next-tilt));
+  transition: transform 900ms cubic-bezier(.3, .1, .25, 1);
+}
+/* In the sleeve the disc is bare vinyl; its cover appears as it comes out. */
+#next-record .history-disc > .history-art,
+#next-record .history-disc > .art-placeholder {
+  opacity: 0;
+  transition: opacity 700ms ease 200ms;
+}
+#next-record .is-unsleeved .history-disc {
+  --unsleeve-x: 0.36; /* as far as it goes without reaching the platter */
+  --next-tilt: var(--platter-tilt);
+}
+#next-record .is-unsleeved .history-disc > .history-art,
+#next-record .is-unsleeved .history-disc > .art-placeholder { opacity: 1; }
+#next-record .is-unsleeved .next-sleeve { opacity: 0; }
+.next-panel.is-unsleeving .next-track-info { opacity: 0; }
+@media (width < 821px) {
+  /* Stacked: a small record with its details beside it. */
+  .next-panel {
+    --record-size: 64px;
+    display: grid;
+    width: min(100%, 420px);
+    grid-template-columns: var(--record-size) minmax(0, 1fr);
+    grid-template-areas: "record role" "record info";
+    column-gap: 14px;
+    row-gap: 2px;
+    align-items: center;
+    text-align: left;
+  }
+  .next-panel .deck-role { grid-area: role; align-self: end; }
+  #next-record { grid-area: record; }
+  .next-track-info { grid-area: info; align-self: start; min-height: 0; }
+  .next-panel { padding-inline: 7px; margin-block: 5px; min-width: 0; }
+  .next-track-info { min-width: 0; }
+}
+
+/* A brass centre label on a spare record marks the open queue slot. */
+#next-record:empty {
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, #15100e 2%, #f5cb86 2.5% 3%, transparent 3.5% 15%, #dab87b 15.5% 16%, #3b2416 16.5% 19%, transparent 20%),
+    conic-gradient(from 20deg, transparent, #fff3, transparent 25%, transparent 50%, #fff2, transparent 75%),
+    repeating-radial-gradient(circle, #151414 0 2px, #29241f 2px 3px);
+  box-shadow: inset 0 0 0 3px #14110f, 0 0 0 1px #a88b5e, 0 8px 14px #0005;
+}
+#next-record:empty::after {
+  content: "";
+  position: absolute;
+  inset: 29%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #17100b 6%, #e5ae62 7% 59%, #855323 60% 62%, #d89c50 63%);
+}
+.history-empty {
+  display: none;
+  justify-content: center;
+  align-items: center;
+  color: #ffdfaa;
+  font-size: 14px;
+  font-weight: 600;
+}
+.is-empty .history-empty { display: flex; }
+.is-empty .history-list { display: none; }
+
+/* Recently played sleeves */
+.history-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+}
+.history-tag { z-index: 4; pointer-events: none; }
+.history-tag > span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.history-title { color: var(--fg); font-size: 15px; font-weight: 700; line-height: 1.15; }
+.history-artist { color: var(--muted); font-size: 13px; }
+.history-age-row { color: var(--muted); font-size: 12px; }
+.history-toggle {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 8px;
+  cursor: pointer;
+}
+.history-toggle:hover {
+  color: var(--fg);
+}
+.history-toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 180ms ease;
+}
+.history-panel[data-expanded="true"] .history-toggle svg {
+  transform: rotate(180deg);
+}
+
+@media (width >= 821px) {
+  .next-track-details { display: none; }
+  .history-panel {
+    grid-area: history;
+    width: var(--jukebox-side);
+    --shelf-size: calc(var(--deck-size) * 0.42);
+    --shelf-step: calc((var(--jukebox-side) - var(--shelf-size)) / 3);
+    --shelf-gap: calc(var(--deck-size) * 0.1);
+    --rack-tilt: 6deg;
+    --rack-turn: -40deg;
+    --record-size: var(--shelf-size);
+    padding-bottom: 64px; /* room for the caption */
+  }
+  .history-empty {
+    height: calc(2 * var(--shelf-size) + var(--shelf-gap));
+    flex-direction: column;
+    gap: 18px;
+    background:
+      radial-gradient(#0008 1px, transparent 1.5px) 0 0 / 5px 5px,
+      linear-gradient(140deg, #35291e, #191310);
+    border-radius: 12px;
+    box-shadow: inset 0 2px 12px #000c, 0 0 0 1px #120c08, 0 0 0 3px #a17a50;
+  }
+  .history-empty svg { width: 34%; }
+  .history-list {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, var(--shelf-step)) var(--shelf-size);
+    grid-template-rows: repeat(2, var(--shelf-size));
+    justify-content: start;
+    gap: var(--shelf-gap) 0;
+  }
+  /* The two shelves the sleeves stand on. */
+  .history-list::before,
+  .history-list::after {
+    content: "";
+    position: absolute;
+    z-index: 0;
+    top: var(--shelf-size);
+    left: -10px;
+    right: -10px;
+    height: 12px;
+    border-radius: 1px 1px 3px 3px;
+    background:
+      linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0 1px, #34343b 1px 4px, #1d1d22 4px, #0c0c0f),
+      #1d1d22;
+    box-shadow:
+      inset 0 -1px 0 color-mix(in srgb, var(--accent) 35%, transparent),
+      0 16px 22px -10px rgba(0, 0, 0, 0.9);
+    pointer-events: none;
+  }
+  .history-list::after {
+    top: calc(var(--shelf-size) * 2 + var(--shelf-gap));
+  }
+  /* Place on the shelf (left to right) and which shelf, by order. */
+  .history-panel .history-item { --stack-row: 0; --stack-pos: 0; }
+  .history-panel .history-item:nth-child(4n + 2) { --stack-pos: 1; }
+  .history-panel .history-item:nth-child(4n + 3) { --stack-pos: 2; }
+  .history-panel .history-item:nth-child(4n + 4) { --stack-pos: 3; }
+  .history-panel .history-item:nth-child(n + 5) { --stack-row: 1; }
+  .history-panel .history-item {
+    width: var(--shelf-size);
+    height: var(--shelf-size);
+    grid-row: calc(var(--stack-row) + 1);
+    grid-column: calc(var(--stack-pos) + 1);
+    z-index: calc(20 - var(--record-index, 0));
+    /* Turned away, the row draws narrower than its boxes; re-centre it on the shelf. */
+    left: calc(var(--shelf-size) * -0.15);
+    pointer-events: none;
+  }
+  .history-panel .history-sleeve,
+  .history-panel .history-item[data-history-key] .history-disc {
+    pointer-events: auto;
+  }
+  /* Each sleeve is turned away on its right edge (the left swings back) and leans back
+     a little; its shadow falls on the one behind. */
+  .history-panel .history-sleeve {
+    position: absolute;
+    z-index: 3;
+    inset: 0;
+    display: block;
+    overflow: hidden;
+    border-radius: 2px;
+    background: linear-gradient(135deg, #2a2a2f, #111114);
+    box-shadow:
+      8px 0 14px -6px rgba(0, 0, 0, 0.75),
+      0 6px 8px -5px rgba(0, 0, 0, 0.9),
+      inset -2px 0 0 rgba(255, 255, 255, 0.16),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    transform: perspective(900px) rotateY(var(--rack-turn)) rotateX(var(--rack-tilt));
+    transform-origin: 100% 100%;
+    transition: opacity 600ms ease, transform 450ms cubic-bezier(.2, .7, .3, 1);
+  }
+  /* Sleeves further back are darker: a black layer over the cover (cheaper
+     than a filter on a 3D-transformed element), lifted on hover. */
+  .history-panel .history-sleeve::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: #000;
+    opacity: calc(1 - (1 - var(--stack-pos) * 0.12) * (1 - var(--stack-row) * 0.15));
+    transition: opacity 200ms ease;
+  }
+  .history-panel .history-item:hover .history-sleeve::before,
+  .history-panel .history-item:focus-visible .history-sleeve::before { opacity: 0; }
+  /* The record inside, hidden behind its sleeve until it slides up out of it.
+     It pivots on the sleeve's bottom-right corner (104.35% = 96% / 92%),
+     so it turns with the sleeve and slides out along it. */
+  .history-panel .history-item[data-history-key] .history-disc {
+    --unsleeve-y: 0;
+    top: 4%;
+    left: 4%;
+    width: 92%;
+    height: 92%;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+    transform: perspective(900px) rotateY(var(--rack-turn)) rotateX(var(--rack-tilt))
+      translateY(calc(var(--unsleeve-y) * 100%));
+    transform-origin: 104.35% 104.35%;
+    transition: transform 300ms cubic-bezier(.2, .7, .3, 1);
+  }
+  /* In the sleeve a record is bare vinyl, so the tip shows grooves, not art.
+     Its cover and label are not rendered at all (no image decode, no SVG
+     raster) except while a played record lands (.is-sleeving) and fades its
+     art away as it slides in (.is-sliding-in). */
+  .history-panel .history-disc > .history-art,
+  .history-panel .history-disc > .art-placeholder,
+  .history-panel .history-disc > .history-record-label {
+    display: none;
+    opacity: 0;
+    transition: opacity 500ms ease;
+  }
+  .history-panel .history-item:is(.is-sleeving, .is-sliding-in) .history-disc > :is(.history-art, .art-placeholder, .history-record-label) {
+    display: block;
+  }
+  .history-panel .history-item:hover .history-disc,
+  .history-panel .history-item:focus-visible .history-disc { --unsleeve-y: -0.2; }
+  /* Landing: the played record (still showing its art) waits half out of a
+     straightened sleeve; as .is-sleeving comes off it slides in, the art fades
+     and the sleeve fades in and turns back. */
+  .history-panel .history-item.is-sleeving { --rack-turn: 0deg; }
+  .history-panel .history-item.is-sleeving .history-disc {
+    --unsleeve-y: -0.5;
+    transition: none;
+  }
+  .history-panel .history-item.is-sleeving .history-disc > :is(.history-art, .art-placeholder, .history-record-label) {
+    opacity: 1;
+    transition: none;
+  }
+  .history-panel .history-item.is-sleeving .history-sleeve { opacity: 0; transition: none; }
+  /* The caption, lined up under both shelves whichever sleeve it belongs to. */
+  .history-panel .history-tag {
+    position: absolute;
+    top: calc(100% + 18px + (1 - var(--stack-row)) * (var(--shelf-size) + var(--shelf-gap)));
+    left: calc(var(--shelf-size) * 0.15 - var(--stack-pos) * var(--shelf-step));
+    width: var(--jukebox-side);
+    opacity: 0;
+    transition: opacity 180ms ease;
+  }
+  .history-list:not(:has(.history-item:hover, .history-item:focus-visible)) .history-item:first-child .history-tag,
+  .history-panel .history-item:hover .history-tag,
+  .history-panel .history-item:focus-visible .history-tag { opacity: 1; }
+}
+
+@media (width < 821px) {
+  .history-panel { width: 100%; min-width: 0; }
+  .history-panel:not(.is-empty) .history-toggle { display: flex; }
+  .history-panel:not(.is-empty) .history-head,
+  .history-panel[data-expanded="false"] .history-list,
+  .history-sleeve { display: none; }
+  .history-list { display: flex; flex-direction: column; }
+  .history-empty { gap: 12px; padding: 8px; color: var(--muted); }
+  .history-empty svg { width: 40px; }
+  .history-panel .history-list .history-item {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; height: auto; min-height: 62px; padding: 8px;
+    border-top: 1px solid var(--panel-border);
+    text-align: left;
+  }
+  .history-disc .history-art { transform: none; }
+  .history-list .history-disc {
+    position: relative;
+    flex: none;
+    width: 46px;
+    height: 46px;
+  }
+  .history-tag { min-width: 0; flex: 1; }
+}

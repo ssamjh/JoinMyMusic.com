@@ -48,12 +48,13 @@ Deploy `frontend/dist/` to any static host.
 
 - `src/styles/global.css` — Tailwind entry. Holds the theme tokens (aliased with
   `@theme inline` so utilities follow the runtime light/dark class on `<body>`)
-  plus the responsive player, track list, turntable, audio-reactive canvases,
-  and state classes toggled by the browser application.
+  and shared page styles. It imports component styles for the cabinet, turntable,
+  tracks, controls, and dialogs into the Tailwind components layer.
 - Astro components use Tailwind utilities for layout and typography.
 
 The player remembers the volume in browser storage. Submitting a song request
 saves the nickname for future requests and shares it with the host during playback.
+The background shares the visualizer loop during playback and repaints on demand while stopped.
 With effects off, the jukebox keeps its vinyl and sleeves but skips canvas rendering and record animations.
 The next track and recent history remain visible in both modes.
 

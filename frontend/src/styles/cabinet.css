@@ -1,0 +1,176 @@
+main { width: 100%; margin: auto; }
+
+/* The cabinet is the sizing boundary for all three decks. */
+.player-layout {
+  --fg: var(--cabinet-text);
+  --muted: var(--cabinet-muted);
+  --panel-border: var(--cabinet-border);
+  --platter-tilt: 22deg;
+  --deck-size: min(clamp(200px, 32vh, 320px), calc((100vw - 250px) / 2.92));
+  position: relative;
+  isolation: isolate;
+  color: var(--fg);
+}
+.player-layout::before, .player-layout::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+.player-layout::before {
+  border: 1px solid var(--panel-border);
+  border-radius: 50% 50% 30px 30px / 110px 110px 30px 30px;
+  background:
+    radial-gradient(ellipse at 50% 0%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
+    linear-gradient(90deg, var(--wood-edge), var(--wood-trim) 2%, var(--wood-face) 5%,
+      var(--wood-centre) 50%, var(--wood-face) 95%, var(--wood-trim) 98%, var(--wood-edge));
+  box-shadow: inset 0 0 0 3px #170f0c, inset 0 0 0 5px #93724c, inset 0 0 0 7px #221711,
+    inset 0 0 0 8px #c49d6770, 0 16px 32px #0d080735;
+}
+
+@media (width >= 821px) {
+  .player-layout {
+    margin-inline: auto;
+    display: grid;
+    --cabinet-gap: clamp(40px, 4.5vw, 64px);
+    column-gap: var(--cabinet-gap);
+    /* Equal side columns keep the record centred under the title. */
+    --jukebox-side: calc(var(--deck-size) * 0.96 + 8px);
+    /* Only the deck, shelves and gaps set the width, regardless of track text. */
+    box-sizing: content-box;
+    width: calc(var(--deck-size) + 2 * (var(--jukebox-side) + var(--cabinet-gap)));
+    grid-template-columns: var(--jukebox-side) var(--deck-size) var(--jukebox-side);
+    grid-template-areas: "meta meta meta" "next deck history" "controls controls controls";
+    align-items: start;
+    /* Room for the tonearm's counterweight under the title. */
+    row-gap: 30px;
+    justify-content: center;
+    justify-items: center;
+    /* The top padding keeps the display clear of the arch's curve. */
+    padding: 40px 40px 24px;
+  }
+  /* Narrower than the cabinet so its ends stay inside the arch. */
+  #player-metadata { grid-area: meta; width: min(100%, calc(var(--deck-size) * 2.4)); }
+  .next-panel { grid-area: next; }
+  .jukebox-deck { grid-area: deck; }
+  .player-layout::after {
+    inset: 9px;
+    border: 2px solid var(--accent);
+    border-radius: 50% 50% 24px 24px / 101px 101px 24px 24px;
+    box-shadow: 0 0 14px var(--accent-glow), inset 0 0 14px var(--accent-glow);
+    opacity: 0.85;
+    -webkit-mask: linear-gradient(#000 0, #000 28%, transparent 60%);
+    mask: linear-gradient(#000 0, #000 28%, transparent 60%);
+    transition: border-color 0.5s ease;
+  }
+  body.display-mode .player-layout { grid-template-areas: "meta meta meta" "next deck history"; }
+}
+@media (width < 821px) {
+  main { width: min(100%, 510px); }
+  .player-layout {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 15px;
+    padding: 26px 15px 20px;
+    --deck-size: min(28svh, 53vw, 260px);
+  }
+  .player-layout::before {
+    border-radius: 50% 50% 22px 22px / 55px 55px 22px 22px;
+  }
+}
+
+/* Fixed lettering behind the jukebox's arched glass. */
+#player-metadata {
+  --highlight: var(--brass);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  height: 139px;
+  padding: 26px 5% 12px;
+  gap: 8px;
+  border-radius: 50% 50% 16px 16px / 54px 54px 16px 16px;
+  background:
+    linear-gradient(173deg, #ffffff0d, transparent 45%),
+    radial-gradient(ellipse at 50% 105%, color-mix(in srgb, var(--accent) 21%, transparent), transparent 75%),
+    repeating-linear-gradient(90deg, #ffffff05 0 1px, transparent 1px 5px),
+    #100e0d;
+  box-shadow:
+    inset 0 0 16px 4px #000a, inset 0 0 0 2px #080706,
+    0 0 0 1px #edc48e, 0 0 0 4px #382618, 0 0 0 5px #b58957,
+    0 5px 18px #0009;
+}
+#player-metadata::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateX(-50%) rotate(45deg);
+  background: #ffd594;
+  box-shadow: 0 0 9px #ffb65c;
+}
+.div-playing-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: #fff2d6;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 2.4vw, 32px);
+  line-height: 1.14;
+  font-weight: 650;
+  letter-spacing: -.025em;
+  text-shadow: 0 0 16px #ffb85552;
+}
+.artist-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: #ffc381;
+}
+.artist-line::before, .artist-line::after {
+  content: "";
+  width: 12%;
+  flex: none;
+  height: 4px;
+  border-block: 1px solid #efb3689c;
+  mask-image: linear-gradient(90deg, transparent, black);
+}
+.artist-line::after { transform: rotate(180deg); }
+.div-playing-artist {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+@media (width < 821px) {
+  #player-metadata {
+    order: -2;
+    width: 94%;
+    height: 116px;
+    padding: 24px 12px 10px;
+    border-radius: 50% 50% 12px 12px / 34px 34px 12px 12px;
+  }
+  .div-playing-title { font-size: 22px; }
+  .div-playing-artist { font-size: 13px; letter-spacing: .06em; }
+  .artist-line { gap: 7px; }
+  .artist-line::before, .artist-line::after { width: 6%; }
+}
+
+.playing-details { display: none; }
+
+.div-playing-title:empty::before { content: "Standing by"; }
+.div-playing-artist:empty::before { content: "Waiting for music"; }
+.live-input .div-playing-title:empty::before { content: "Live audio"; }
+.live-input .div-playing-artist:empty::before { content: "On air"; }

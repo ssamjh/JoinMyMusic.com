@@ -133,7 +133,6 @@ function cancelChoreography() {
   choreoTimers.forEach(clearTimeout);
   choreoTimers = [];
   const cardEl = document.getElementById('art-card');
-  if (cardEl) cardEl.classList.remove('record-arrive', 'fade-swap');
   if (cardEl) cardEl.style.removeProperty("opacity");
   if (cardEl) cardEl.style.removeProperty("transition");
   document.querySelector(".history-item.is-receiving")?.classList.remove("is-receiving");
@@ -145,7 +144,6 @@ function cancelChoreography() {
     if (armEl) armEl.style.transition = ''; // restore play-time (linear) transition
     tonearmChoreography = false;
   }
-  document.body.classList.remove('fx-dimmed');
 }
 function parkTonearm(el, hide = false) {
   if (tonearmEntryFrame) cancelAnimationFrame(tonearmEntryFrame);
@@ -372,7 +370,7 @@ function storageGet(key) {
 function applyTheme(theme) {
   document.body.classList.toggle("theme-dark", theme === "dark");
   document.body.classList.toggle("theme-light", theme === "light");
-  bgForceDraw = true; // light/dark changes how the glow colours are rendered
+  if (bgCanvas) requestBackground();
   document.querySelector(".theme-icon-dark").style.display =
     theme === "dark" ? "" : "none";
   document.querySelector(".theme-icon-light").style.display =
@@ -979,21 +977,25 @@ function initBgCanvas() {
   bgCanvas = document.getElementById('bg-canvas');
   bgCtx = bgCanvas.getContext('2d');
   resizeBgCanvas();
-  window.addEventListener('resize', resizeBgCanvas);
+  window.addEventListener('resize', () => {
+    resizeBgCanvas();
+    requestBackground();
+  });
 }
 
 function resizeBgCanvas() {
   if (!bgCanvas) return;
   bgCanvas.width = Math.max(1, Math.floor(window.innerWidth / 8));
   bgCanvas.height = Math.max(1, Math.floor(window.innerHeight / 8));
-  bgForceDraw = true; // setting width clears the buffer — repaint next frame
 }
 
-function startBg() {
-  if (bgRafId || document.body.classList.contains('no-bg-animation')) return;
-  bgForceDraw = true; // canvas was cleared by stopBg — repaint on restart
+// The visualizer supplies frames during playback. While stopped, schedule only
+// the paints needed for a resize, theme change or cover colour transition.
+function requestBackground() {
+  if (!fxOn()) return;
   if (!bgCanvas) initBgCanvas();
-  drawBgLoop(performance.now());
+  bgForceDraw = true;
+  if (!vizRafId && !bgRafId) bgRafId = requestAnimationFrame(drawBgLoop);
 }
 
 function stopBg() {
@@ -1005,8 +1007,13 @@ function stopBg() {
 }
 
 function drawBgLoop(timestamp) {
-  bgRafId = requestAnimationFrame(drawBgLoop);
-  if (timestamp - bgLastTime < BG_INTERVAL) return;
+  bgRafId = null;
+  drawBackground(timestamp);
+  if (paletteTransition && !vizRafId) bgRafId = requestAnimationFrame(drawBgLoop);
+}
+
+function drawBackground(timestamp) {
+  if (!bgForceDraw && timestamp - bgLastTime < BG_INTERVAL) return;
   bgLastTime = timestamp;
 
   if (paletteTransition) {
@@ -1021,22 +1028,10 @@ function drawBgLoop(timestamp) {
     if (progress === 1) paletteTransition = null;
   }
 
-  // Skip the paint entirely when nothing is moving: colours have settled onto
-  // their targets and the bass/presence energy is steady. The loop keeps
-  // ticking cheaply and re-engages the moment audio or the palette changes.
-  // bgForceDraw covers invalidations that don't show up in these values
-  // (resize clears the canvas; theme toggle changes how colours are rendered).
-  const settled =
-    Math.abs(bgPrimaryTarget.r - bgPrimary.r) < 0.5 &&
-    Math.abs(bgPrimaryTarget.g - bgPrimary.g) < 0.5 &&
-    Math.abs(bgPrimaryTarget.b - bgPrimary.b) < 0.5 &&
-    Math.abs(bgPresenceTarget.r - bgPresence.r) < 0.5 &&
-    Math.abs(bgPresenceTarget.g - bgPresence.g) < 0.5 &&
-    Math.abs(bgPresenceTarget.b - bgPresence.b) < 0.5;
   const motion =
     Math.abs(smoothedBass - bgLastBass) > 0.002 ||
     Math.abs(smoothedPresence - bgLastPresence) > 0.002;
-  if (!bgForceDraw && settled && !motion) return;
+  if (!bgForceDraw && !motion) return;
   bgForceDraw = false;
   bgLastBass = smoothedBass;
   bgLastPresence = smoothedPresence;
@@ -1103,7 +1098,6 @@ function applyPendingMetadata() {
   const createLink = (url, id, name) =>
     `<a href="${url}${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer" style="color: inherit; text-decoration: none;">${escapeHtml(name)}</a>`;
 
-  const cardEl   = document.getElementById('art-card');
   const titleEl  = document.querySelector('.div-playing-title');
   const artistEl = document.querySelector('.div-playing-artist');
 
@@ -1378,8 +1372,7 @@ function swapRecords(songid, apply, land) {
     slot.querySelector(".history-disc")?.style.setProperty("--history-art-angle", `${outgoingAngle}deg`);
     historyRecordAngles.set(slot.dataset.historyKey, outgoingAngle.toFixed(2));
   }
-  const rackRect = visibleRect(document.getElementById("history-panel"))
-    || visibleRect(document.querySelector(".history-reserve-slot"));
+  const rackRect = visibleRect(document.getElementById("history-panel"));
   const small = { width: cardRect.width * 0.4, height: cardRect.height * 0.4 };
   const target = slotRect
     || (rackRect ? { left: rackRect.left, top: rackRect.top, ...small }
@@ -1449,6 +1442,7 @@ function startViz() {
   if (!vizCanvas) initVizCanvas();
   vizCanvas.style.opacity = '1';
   drawViz(performance.now());
+  startPerfWatch();
 }
 
 function stopViz() {
@@ -1466,6 +1460,7 @@ function stopViz() {
   smoothedPresence = 0;
   vizLastTime = 0;
   vizCleared = false;
+  if (bgCanvas) requestBackground();
 }
 
 // The visualizer is soft glows drawn at 1/5 resolution: 30fps reads the same as
@@ -1525,6 +1520,7 @@ function drawViz(timestamp) {
   for (let i = presStart; i <= presEnd; i++) mid += dataArray[i];
   mid = Math.pow(mid / (presEnd - presStart + 1) / 255, 0.55);
   smoothedPresence += (mid - smoothedPresence) * ease(0.16);
+  drawBackground(timestamp);
 
   // Silence (or a pause) leaves nothing to draw: clear once, then skip.
   const quiet = smoothedBass <= 0.02 && smoothedPresence <= 0.01;
@@ -1963,15 +1959,16 @@ function getHistoryAge(playedAt, now = Date.now() / 1000) {
   const ageSeconds = now - timestamp;
   if (ageSeconds < 0 || ageSeconds > 30 * 60) return null;
   const minutes = Math.floor(ageSeconds / 60);
-  const text = minutes < 1 ? "<1min ago" : `${minutes}min ago`;
-  const center = minutes < 1 ? "<1" : String(minutes);
+  const text = minutes < 1 ? "Just now" : `${minutes} min ago`;
   const spoken = minutes < 1
     ? "Played less than a minute ago"
     : `Played ${minutes} ${minutes === 1 ? "minute" : "minutes"} ago`;
-  return { text, center, spoken };
+  return { text, spoken };
 }
 
 function updateHistoryAges() {
+  clearTimeout(historyAgeTimer);
+  let hasRecentTracks = false;
   const now = Date.now() / 1000;
   document.querySelectorAll(".history-age[data-played-at]").forEach((marker) => {
     const age = getHistoryAge(marker.dataset.playedAt, now);
@@ -1979,15 +1976,13 @@ function updateHistoryAges() {
       marker.remove();
       return;
     }
-    if (marker.classList.contains("history-age-center")) {
-      marker.querySelector(".history-age-number").textContent = age.center;
-      marker.querySelector(".history-age-ago").textContent = "ago";
-    } else {
-      marker.textContent = age.text;
-    }
+    hasRecentTracks = true;
+    if (marker.textContent === age.text) return;
+    marker.textContent = age.text;
     marker.setAttribute("aria-label", age.spoken);
     marker.title = age.spoken;
   });
+  if (hasRecentTracks) historyAgeTimer = setTimeout(updateHistoryAges, 30_000);
 }
 
 let nextArtworkVersion = 0;
@@ -2007,7 +2002,7 @@ function renderNextTrack(queue) {
     if (!container.classList.contains("is-held")) {
       document.getElementById("next-panel")?.classList.remove("is-unsleeving");
     }
-    if (!track) { info.textContent = "Nothing queued"; return; }
+    if (!track) { info.textContent = "Nothing queued yet"; return; }
     info.innerHTML = `<div class="next-track-title">${escapeHtml(track.song || "Unknown track")}</div><div class="next-track-artist">${escapeHtml((track.artist || []).map((artist) => artist.name).join(" · ") || "Unknown artist")}</div><div class="next-track-details">${escapeHtml([track.album, track.year].filter(Boolean).join(" · "))}</div>`;
   };
   const fadeDuration = 1500;
@@ -2171,7 +2166,7 @@ function renderHistory(history, animateUpdate = false) {
   const list = document.getElementById("history-list");
   if (!panel || !list) return;
 
-  // Up to eight: the two-row jukebox stack shows them all, other layouts four (CSS).
+  // The rack holds two rows of four sleeves.
   const items = (history || []).slice(0, 8);
   if (!animateUpdate && pendingRecordTransfer && items[0]?.songid === pendingRecordTransfer.fromId
       && historyMotionEnabled()) {
@@ -2189,7 +2184,7 @@ function renderHistory(history, animateUpdate = false) {
   const previous = historyMotionEnabled() ? [...list.children].map((node) => ({
     key: node.dataset.historyKey, rect: node.getBoundingClientRect(), node: node.cloneNode(true),
   })) : [];
-  panel.style.display = items.length ? "" : "none";
+  panel.classList.toggle("is-empty", !items.length);
   setHistoryExpanded(historyExpanded);
 
   const newTopId = items.length ? items[0].songid : null;
@@ -2219,15 +2214,11 @@ function fillHistoryList(list, items, keys) {
         : "";
       const recordLabel = buildHistoryRecordLabel(index);
       const age = getHistoryAge(it.played_at);
-      const ageCenter = age
-        ? `<span class="history-age history-age-center" role="img" data-played-at="${Number(it.played_at)}" aria-label="${age.spoken}" title="${age.spoken}"><span class="history-age-value"><span class="history-age-number">${escapeHtml(age.center)}</span><span class="history-age-unit">min</span></span><span class="history-age-ago">ago</span></span>`
-        : "";
       const ageRow = age
         ? `<span class="history-age history-age-row" role="img" data-played-at="${Number(it.played_at)}" aria-label="${age.spoken}" title="${age.spoken}">${escapeHtml(age.text)}</span>`
         : "";
       return `<a class="history-item" data-history-key="${escapeHtml(historyRecordKey(it))}" style="--record-index:${index}" href="https://open.spotify.com/track/${encodeURIComponent(it.songid)}" target="_blank" rel="noopener noreferrer" aria-label="${title} by ${artists} on Spotify">
-        <span class="history-platter platter" aria-hidden="true"></span>
-        <span class="history-disc" style="--history-art-angle:${historyRecordAngle(it)}deg"><span class="art-placeholder"></span>${cover}<span class="record-overlay"></span>${recordLabel}<span class="art-sheen"></span>${ageCenter}</span>
+        <span class="history-disc" style="--history-art-angle:${historyRecordAngle(it)}deg"><span class="art-placeholder"></span>${cover}<span class="record-overlay"></span>${recordLabel}<span class="art-sheen"></span></span>
         <span class="history-sleeve" aria-hidden="true">${it.cover ? `<img src="${escapeHtml(it.cover)}" alt="" />` : ""}</span>
         <span class="history-tag">
           <span class="history-title">${title}</span>
@@ -2248,7 +2239,6 @@ function fillHistoryList(list, items, keys) {
     }
   });
   updateHistoryAges();
-  if (!historyAgeTimer) historyAgeTimer = window.setInterval(updateHistoryAges, 30_000);
 }
 
 function connectSSE() {
@@ -2547,7 +2537,7 @@ function applyPendingColors(duration = PALETTE_FADE_MS) {
     applyAccentVars(vizPrimary);
   }
   hasAppliedPalette = true;
-  bgForceDraw = true;
+  requestBackground();
   pendingColors = null;
 }
 
@@ -2613,7 +2603,7 @@ function toggleBgAnimation() {
     stopBg();
     stopViz();
   } else {
-    startBg();
+    requestBackground();
     const image = playingImage;
     if (image.naturalWidth) extractColors(image).then((colors) => {
       if (!fxOn() || playingImage !== image) return;
@@ -2642,14 +2632,13 @@ function startPerfWatch() {
   const WINDOW_MS = 2000;
   const MIN_FPS = 30;        // only bail on genuinely choppy framerates
   const MAX_STRIKES = 2;     // require two bad windows in a row, not one hitch
-  const deadline = performance.now() + 14000; // give the user time to press play (viz is heavier)
+  const deadline = performance.now() + 14000;
   let winStart = 0;
   let frames = 0;
   let strikes = 0;
 
   const tick = (t) => {
-    // Effects were turned off elsewhere — stop watching
-    if (document.body.classList.contains('no-bg-animation')) { perfWatchActive = false; return; }
+    if (!vizRafId || !fxOn()) { perfWatchActive = false; return; }
     // Background tab throttles rAF — don't count that as poor performance
     if (document.hidden) { winStart = 0; requestAnimationFrame(tick); return; }
     if (!winStart) { winStart = t; frames = 0; requestAnimationFrame(tick); return; }
@@ -2695,7 +2684,7 @@ function startPerfWatch() {
     document.body.classList.remove('no-bg-animation');
     perfWatchDone = true;
     updateToggleButton();
-    startBg();
+    requestBackground();
     return;
   }
   const pref = storageGet('bgAnimation');
@@ -2706,9 +2695,7 @@ function startPerfWatch() {
   }
   updateToggleButton();
   if (!document.body.classList.contains('no-bg-animation')) {
-    startBg();
-    // Let the page settle, then verify the device can actually sustain the effects
-    setTimeout(startPerfWatch, 1200);
+    requestBackground();
   }
 })();
 

@@ -1,0 +1,362 @@
+.jukebox-deck {
+  position: relative;
+  padding: 20px 0 8px;
+}
+.now-playing { width: var(--deck-size); }
+.jukebox-deck #art-card, .jukebox-deck #playing-link {
+  width: var(--deck-size);
+  height: var(--deck-size);
+}
+/* Keep artwork below the deck hardware during fades. */
+.jukebox-deck #art-card { z-index: 1; }
+.jukebox-deck .spindle { z-index: 2; }
+.jukebox-deck .tonearm-mount { z-index: 3; width: var(--deck-size); height: var(--deck-size); }
+/* Pivoting on the centre keeps each record in its slot as it lies back. */
+/* perspective() in the transform itself (not on the wrapper) so the vanishing
+   point is the record's centre; app.js flies records with the same geometry
+   (RECORD_PERSPECTIVE). */
+.jukebox-deck #playing-link {
+  transform: perspective(900px) rotateX(var(--platter-tilt));
+  transform-style: preserve-3d;
+}
+/* ---- Now playing artwork ---- */
+#art-card {
+  position: relative;
+  flex-shrink: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  box-shadow: 0 40px 90px -28px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--panel-border);
+  transition: transform 0.42s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.42s ease;
+}
+/* Neutral vinyl under the cover: shown while art loads, so it must not take the palette colours. */
+.art-placeholder {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 120% at 30% 20%, #2a2a30 0%, rgba(0, 0, 0, 0) 60%),
+    linear-gradient(135deg, #1c1c21, #0e0e10);
+}
+#playing-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.art-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.22),
+    rgba(255, 255, 255, 0) 42%,
+    rgba(0, 0, 0, 0.16)
+  );
+}
+
+/* ---- Spinning vinyl record (while playing) ---- */
+.record-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  background:
+    /* darken toward the rim like a record edge */ radial-gradient(
+      circle at 50% 50%,
+      rgba(0, 0, 0, 0) 58%,
+      rgba(0, 0, 0, 0.32) 100%
+    ),
+    /* fine concentric grooves */
+      repeating-radial-gradient(
+        circle at 50% 50%,
+        rgba(0, 0, 0, 0.14) 0px,
+        rgba(0, 0, 0, 0.14) 1px,
+        rgba(255, 255, 255, 0.045) 1px,
+        rgba(255, 255, 255, 0.045) 3px
+      );
+}
+
+/* ---- Centre label: classic pressed-record label ---- */
+/* A black paper disc with the song title arcing over the top, the artist
+   arcing under the bottom, and the release year + pressing info around the
+   spindle hole. Spins with the record (it is in spinEls), so it is positioned
+   with inset (not a translate) — JS owns its transform. */
+.record-label {
+  position: absolute;
+  inset: 34.7%;
+  border-radius: 50%;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 1px 8px rgba(0, 0, 0, 0.35);
+}
+/* The spinning layers get their own compositor layers, so turning them (JS
+   ramps, scratching, or the cruise animation) never repaints the record. */
+.is-playing:not(.no-bg-animation) #playing-image,
+.is-playing:not(.no-bg-animation) #art-card > .art-placeholder,
+.is-playing:not(.no-bg-animation) #record-label {
+  will-change: transform;
+}
+.record-label .label-paper {
+  fill: var(--label-paper);
+}
+.record-label .label-ring {
+  fill: none;
+  stroke: var(--label-ink);
+  stroke-width: 0.45;
+  opacity: 0.5;
+}
+.record-label .label-text {
+  fill: var(--label-ink);
+  font-family: var(--font-display);
+  letter-spacing: 0.08em;
+  text-anchor: middle;
+}
+.record-label .label-year {
+  font-size: 7px;
+  font-weight: 600;
+}
+.record-label .label-rpm {
+  font-size: 3.4px;
+  opacity: 0.8;
+}
+.record-label .label-hole {
+  fill: #0a0a0b;
+  stroke: rgba(255, 255, 255, 0.18);
+  stroke-width: 0.7;
+}
+/* Mount that carries the lift. The inner .tonearm keeps its JS-driven sweep
+   rotation; this wrapper just raises the whole arm off the platter. */
+.tonearm-mount {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  transform: translateZ(var(--tonearm-lift));
+}
+
+/* Platter and spindle */
+/* The record rests on a slightly larger platter, and a chrome spindle pokes up
+   through the centre hole. Both sit in the laid-back 3D plane of #playing-link:
+   the platter just below the disc (negative Z), the spindle standing upright out
+   of it (counter-rotating the platter tilt so it points up in screen space). */
+.platter {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 110%;
+  height: 110%;
+  /* a touch below the record so its rim peeks out around the disc */
+  transform: translate(-50%, -50%) translateZ(-7px);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    #2c2c30 0%,
+    #232327 60%,
+    #161619 86%,
+    #0d0d0f 100%
+  );
+  box-shadow: 0 7px 0 #0b0b0d, 0 8px 0 rgba(255, 255, 255, 0.06), 0 34px 60px -18px rgba(0, 0, 0, 0.8),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.platter::after {
+  /* brushed-metal rim catching the light around the platter edge */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.14),
+    rgba(255, 255, 255, 0) 24%,
+    rgba(255, 255, 255, 0.1) 50%,
+    rgba(255, 255, 255, 0) 76%,
+    rgba(255, 255, 255, 0.14)
+  );
+  -webkit-mask: radial-gradient(circle at 50% 50%, transparent 79%, #000 81%);
+  mask: radial-gradient(circle at 50% 50%, transparent 79%, #000 81%);
+}
+
+.spindle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  /* Near top-down, a vertical pin would point at the camera and read as a flat
+     sliver — so show the spindle as a small chrome dome (its head seen from
+     almost above), lifted just off the platter so it sits in the centre hole. */
+  transform: translate(-50%, -50%) translateZ(4px);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 38% 32%,
+    #ffffff 0%,
+    #dcdce0 30%,
+    #9a9aa0 64%,
+    #54545a 100%
+  );
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+/* Scratch: with the record showing, the card is grabbable. touch-action:none so
+   a finger drag scratches the record instead of scrolling the page. */
+body:not(.no-bg-animation).is-playing #art-card {
+  cursor: grab;
+  touch-action: none;
+}
+body.record-grabbed #art-card {
+  cursor: grabbing;
+}
+body.record-grabbed,
+body.record-grabbed * {
+  user-select: none;
+}
+
+/* ---- Tonearm: sweeps from the rim to the centre as the song progresses ---- */
+/* Pivot sits just off the top-right of the disc at (100%, 2%) of the card.
+   The arm is drawn in its rest pose (stylus on the outer rim); JS rotates the
+   whole assembly about the pivot from 0deg → ~29.3deg as playback progresses
+   (stopping just shy of the centre, like a real record's runout). */
+#playing-link {
+  position: relative;
+}
+/* The record is a scratch surface, not a link or a selectable/draggable image. */
+#playing-link,
+#art-card,
+#playing-image,
+.art-placeholder,
+.record-overlay,
+.art-sheen {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+#playing-image {
+  pointer-events: none;
+}
+.tonearm {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  transform-origin: 100% 2%;
+  /* Rest pose = parked off to the side (matches TONEARM_PARK_DEG), so on load
+     the arm is already out rather than swinging out from the rim. */
+  transform: rotate(-10deg);
+  transition: opacity 0.5s ease, transform 0.5s linear;
+}
+.tonearm.ready {
+  opacity: 1;
+}
+.jukebox-deck .tonearm {
+  left: auto;
+  right: 0;
+  bottom: auto;
+  width: var(--tonearm-size, var(--deck-size));
+  height: var(--tonearm-size, var(--deck-size));
+  transition: opacity .5s ease, transform .5s linear;
+}
+/* Lifting only deepens the shadow. Never move or resize the arm parts here:
+   the arm hangs almost vertically, so any offset reads as a length change. */
+.jukebox-deck .tonearm-arm, .jukebox-deck .tonearm-head {
+  transition: box-shadow 250ms ease;
+}
+.jukebox-deck .tonearm.is-lifted .tonearm-arm,
+.jukebox-deck .tonearm.is-lifted .tonearm-head {
+  box-shadow: 0 6px 8px rgba(0, 0, 0, 0.4);
+}
+.tonearm-arm,
+.tonearm-cw,
+.tonearm-pivot,
+.tonearm-head {
+  position: absolute;
+  left: 100%;
+  top: 2%;
+}
+.tonearm-arm {
+  width: 65.31%; /* arm length R, as a fraction of the card */
+  height: 5px;
+  transform-origin: 0 50%;
+  transform: translateY(-50%) rotate(94.52deg);
+  background: linear-gradient(180deg, #ededf2, #a6a6ae);
+  border-radius: 3px;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.45);
+}
+.tonearm-cw {
+  width: 16%;
+  height: 9px;
+  transform-origin: 0 50%;
+  transform: translateY(-50%) rotate(274.52deg); /* opposite the arm */
+  background: linear-gradient(180deg, #303036, #131316);
+  border-radius: 5px;
+}
+.tonearm-cw::after {
+  content: "";
+  position: absolute;
+  right: -7px;
+  top: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #4a4a52, #18181c);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+.tonearm-pivot {
+  width: 9%;
+  height: 9%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #3a3a40, #16161a);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.5),
+    inset 0 1px 1px rgba(255, 255, 255, 0.18);
+}
+.tonearm-head {
+  /* rest position = stylus on the outer rim (Q1) */
+  left: 94.85%;
+  top: 67.11%;
+  width: 7%;
+  height: 5%;
+  transform: translate(-50%, -50%) rotate(94.52deg);
+  background: linear-gradient(180deg, #2a2a30, #101014);
+  border-radius: 3px;
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.55);
+}
+
+body.no-bg-animation .tonearm { opacity: 1; }
+body.no-bg-animation .jukebox-deck .tonearm-mount { transform: none; }
+@media (width < 821px) {
+  .jukebox-deck { order: -1; padding: 32px 0 4px; }
+}
+
+/* A record travelling between the rack and the platter. */
+.record-flight {
+  position: fixed;
+  z-index: 40;
+  margin: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  pointer-events: none;
+  box-shadow: 0 18px 40px -14px rgba(0, 0, 0, 0.7);
+  will-change: transform;
+}
+.record-flight > img,
+.record-flight > .art-placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+/* Same layer order as a record on the deck, whatever order the parts were
+   copied in: base, cover, grooves, sheen, then the centre label. */
+.record-flight > .art-placeholder { z-index: 0; }
+.record-flight > img { z-index: 1; }
+.record-flight > .record-overlay { z-index: 2; }
+.record-flight > .art-sheen { z-index: 3; }
+.record-flight > svg { z-index: 4; }
+/* The history slot a record is flying into stays empty until it lands. */
+.history-item.is-receiving { visibility: hidden; }

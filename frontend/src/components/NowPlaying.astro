@@ -7,7 +7,6 @@ import Dock from "./Dock.astro";
     <NextUp />
     <div class="player-stage jukebox-deck">
       <div class="now-playing">
-        <div class="deck-role">Now playing</div>
         <a id="playing-link" data-art-ready="false" target="_blank" rel="noopener noreferrer" style="display:block;">
           <div class="platter" aria-hidden="true"></div>
           <div id="art-card">
@@ -74,10 +73,9 @@ import Dock from "./Dock.astro";
     </div>
     <Dock />
     <aside
-      class="history-panel max-stack:order-3 max-stack:h-auto"
+      class="history-panel is-empty max-stack:order-3"
       id="history-panel"
       data-expanded="true"
-      style="display:none"
       aria-label="Recently played songs"
     >
       <button
@@ -94,19 +92,15 @@ import Dock from "./Dock.astro";
       </button>
       <div class="history-head">Recently played</div>
       <div class="history-list" id="history-list"></div>
-    </aside>
-    <div class="history-reserve" aria-hidden="true">
-      <div class="history-head">Recently played</div>
-      <div class="history-reserve-row">
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
-        <span class="history-reserve-slot"><span class="platter"></span></span>
+      <div class="history-empty">
+        <svg viewBox="0 0 80 64" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M17 50 7 13l33-9 2 6M23 49l-5-35 33-5 1 6"/>
+          <rect x="29" y="18" width="38" height="38" rx="2"/>
+          <circle cx="48" cy="37" r="13"/><circle cx="48" cy="37" r="3"/>
+          <path d="M7 61h66M39 37a9 9 0 0 1 9-9"/>
+        </svg>
+        <p>No songs played yet</p>
       </div>
-    </div>
+    </aside>
   </div>
 </main>
