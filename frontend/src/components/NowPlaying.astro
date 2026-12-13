@@ -1,29 +1,9 @@
 ---
 import NextUp from "./NextUp.astro";
-/**
- * The jukebox: the up-next record on the left, the turntable in the middle
- * (album art as a spinning vinyl with a tonearm that tracks playback progress)
- * and the recently-played records on the right, with the track metadata below.
- * On a song change app.js carries the played record into the history rack and
- * the up-next record onto the platter.
- *
- * Everything with a bare class name here (#art-card, .platter, .tonearm-*, …) is
- * driven by app.js and/or the CSS in global.css — see the "Jukebox" section
- * there. Layout and typography around it are Tailwind utilities.
- */
+import Dock from "./Dock.astro";
 ---
-
-{/*
-  pb-[7vh] matches the dock's -mt-[7vh] lift, so scrolled content never sits under the dock.
-  The 1:2 before/after spacers place the player a third of the way down the free space;
-  they collapse to nothing once the content overflows.
-*/}
-<main
-  class="relative z-[2] flex min-h-0 flex-1 flex-col items-center justify-start overflow-y-auto px-6 pb-[7vh] before:min-h-0 before:flex-1 after:min-h-0 after:flex-[2] max-stack:pb-0 max-stack:before:hidden max-stack:after:hidden"
->
-  <div
-    class="player-layout mx-0 flex shrink-0 max-w-full flex-col items-center gap-[clamp(14px,2vh,30px)] max-stack:my-6 max-stack:gap-6"
-  >
+<main>
+  <div class="player-layout">
     <NextUp />
     <div class="player-stage jukebox-deck">
       <div class="now-playing">
@@ -85,24 +65,18 @@ import NextUp from "./NextUp.astro";
       </div>
     </div>
 
-    <div id="player-metadata" class="max-w-[min(92vw,680px)] text-center max-stack:order-1">
-      {/* With effects on: a slot inside the speaker window that the title card hangs out of. */}
-      <div class="title-slot">
-        <div class="title-plate" id="title-plate">
-          <div class="div-playing-title"></div>
-          <div class="div-playing-artist"></div>
-        </div>
+    <div id="player-metadata" class="text-center" aria-live="polite" aria-atomic="true">
+      <div class="div-playing-title"></div>
+      <div class="artist-line">
+        <div class="div-playing-artist"></div>
       </div>
       <div class="playing-details" id="playing-details"></div>
-      <div class="plain-progress">
-        <div id="track-progress" role="progressbar" aria-label="Track progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="track-progress-fill"></span></div>
-        <div class="track-times"><span id="track-elapsed">0:00</span><span id="track-duration">0:00</span></div>
-      </div>
     </div>
+    <Dock />
     <aside
       class="history-panel max-stack:order-3 max-stack:h-auto"
       id="history-panel"
-      data-expanded="false"
+      data-expanded="true"
       style="display:none"
       aria-label="Recently played songs"
     >
@@ -111,18 +85,18 @@ import NextUp from "./NextUp.astro";
         id="history-toggle"
         type="button"
         aria-controls="history-list"
-        aria-expanded="false"
+        aria-expanded="true"
       >
-        <span id="history-toggle-text">Show recently played</span>
+        <span id="history-toggle-text">Hide recently played</span>
         <svg viewBox="0 0 16 16" aria-hidden="true">
           <path d="m3.5 6 4.5 4 4.5-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <div class="history-head">Recent</div>
+      <div class="history-head">Recently played</div>
       <div class="history-list" id="history-list"></div>
     </aside>
     <div class="history-reserve" aria-hidden="true">
-      <div class="history-head">Recent</div>
+      <div class="history-head">Recently played</div>
       <div class="history-reserve-row">
         <span class="history-reserve-slot"><span class="platter"></span></span>
         <span class="history-reserve-slot"><span class="platter"></span></span>

@@ -11,7 +11,8 @@
   },
   "type": "module",
   "dependencies": {
-    "@fontsource/courier-prime": "^5.3.0",
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/fraunces": "^5.3.2",
     "@tailwindcss/vite": "^4.3.3",
     "astro": "^7.2.7",
     "tailwindcss": "^4.3.3"

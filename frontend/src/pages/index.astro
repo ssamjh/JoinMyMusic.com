@@ -3,7 +3,6 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 import Icon from "../components/Icon.astro";
 import SiteHeader from "../components/SiteHeader.astro";
 import NowPlaying from "../components/NowPlaying.astro";
-import Dock from "../components/Dock.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import RequestModal from "../components/RequestModal.astro";
 import ConfirmRequestModal from "../components/ConfirmRequestModal.astro";
@@ -14,7 +13,7 @@ const description =
   "Listen along live to what ssamjh is playing — synced music with song requests, skip votes and a scratchable record.";
 ---
 
-<BaseLayout title="ssamjh's Music Sync" description={description}>
+<BaseLayout title="JoinMyMusic | Live with ssamjh" description={description}>
   {/* Audio-reactive canvases; app.js paints these. #color-canvas is offscreen. */}
   <canvas id="color-canvas"></canvas>
   <canvas id="bg-canvas"></canvas>
@@ -24,7 +23,6 @@ const description =
   <div class="app">
     <SiteHeader />
     <NowPlaying />
-    <Dock />
     <SiteFooter />
   </div>
 

@@ -48,11 +48,14 @@ Deploy `frontend/dist/` to any static host.
 
 - `src/styles/global.css` — Tailwind entry. Holds the theme tokens (aliased with
   `@theme inline` so utilities follow the runtime light/dark class on `<body>`)
-  plus the component CSS that is not expressible as utilities: the jukebox and turntable,
-  the pressed-record label, the audio-reactive canvases, and the state classes
-  `app.js` toggles (`.show`, `.active`, `.is-playing`, `.flip-swap`, …).
-- Everything else — layout, spacing, typography, colour — is Tailwind utilities
-  in the `.astro` components.
+  plus the responsive player, track list, turntable, audio-reactive canvases,
+  and state classes toggled by the browser application.
+- Astro components use Tailwind utilities for layout and typography.
+
+The player remembers the volume in browser storage. Submitting a song request
+saves the nickname for future requests and shares it with the host during playback.
+With effects off, the jukebox keeps its vinyl and sleeves but skips canvas rendering and record animations.
+The next track and recent history remain visible in both modes.
 
 `public/js/app.js` is the application logic: a classic (non-module) script
 that owns playback, the SSE feed, the visualiser and the record animation. It is
@@ -330,8 +333,8 @@ local network. Both directions are off by default and are configured in
   - `channels` is `'1,2'` for a stereo sender, or `'1,1'` for mono.
   - **Live input mode:** while Spotify is not playing and the input has audio (RMS
     above -50 dBFS, held for 8 s through pauses), the API sends the SSE event
-    `source` with `{"live": true}`. The website then hides the turntable, track
-    details and history and shows only the visualizer, in the default orange.
+    `source` with `{"live": true}`. The jukebox shows a live audio indicator on
+    the song display when there is no current track.
   - `quality` sets the receive buffer: `optimal` (0.1 s), `fast` (0.2 s), `medium`
     (0.4 s, default), `slow` (0.8 s) or `very_slow` (1.5 s). If the input glitches,
     choose a slower setting.

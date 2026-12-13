@@ -10,7 +10,7 @@ export const btn =
 
 export const btnGhost = `${btn} flex-1 border border-line bg-transparent text-fg hover:bg-elev`;
 
-export const btnAccent = `${btn} flex-[1.4] bg-accent text-white shadow-[0_10px_28px_-8px_var(--accent-glow)] hover:-translate-y-px active:scale-[0.97]`;
+export const btnAccent = `${btn} flex-[1.4] bg-[var(--amber)] text-[#081b1c] hover:-translate-y-px active:scale-[0.97]`;
 
 export const btnDanger = `${btn} flex-[1.4] bg-danger text-white shadow-[0_10px_28px_-8px_rgba(255,77,79,0.55)] hover:-translate-y-px active:scale-[0.97]`;
 

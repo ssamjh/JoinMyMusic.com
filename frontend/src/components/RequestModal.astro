@@ -28,7 +28,7 @@ import Icon from "./Icon.astro";
       </button>
     </div>
     <div class="flex flex-col gap-3 px-6 pb-2">
-      <input id="requesterName" class="field" placeholder="Your name" />
+      <input id="requesterName" class="field" placeholder="Your nickname" aria-label="Nickname" maxlength="40" autocomplete="nickname" />
       <div class="search-wrap">
         <Icon name="search" size={18} stroke="var(--muted)" />
         <input

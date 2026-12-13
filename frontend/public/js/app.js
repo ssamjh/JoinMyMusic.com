@@ -13,6 +13,7 @@ let songId = null;
 let selectedSongData = null;
 let hlsFailed = false;
 let hlsInstance = null;
+let playbackAttempt = 0;
 
 // Display-only mode: /?display — strip controls/footer, force dark
 // theme + effects on, and autoplay. Used for unattended screens/kiosks.
@@ -51,7 +52,6 @@ const DISPLAY_VOLUME = (function () {
 
 // --- Web Audio graph (built lazily, only when the visualizer needs it) ---
 let audioContext = null;
-let audioStartTimer = null; // delays fx playback until the record/arm are in place
 let analyser = null;
 let audioSource = null;
 let gainNode = null;        // master volume (final node before destination)
@@ -91,6 +91,7 @@ let pendingColors = null;
 let paletteTransition = null;
 let hasAppliedPalette = false;
 const PALETTE_FADE_MS = 500;
+
 // Jukebox record change: lift the arm, park it, spin the record down, then carry
 // it to the history rack while the up-next record is carried onto the platter.
 const JUKEBOX_TIMING = { lift: 250, park: 500, spinDown: 900, outgoing: 900, incomingDelay: 450, incoming: 900 };
@@ -116,8 +117,6 @@ let fixedTonearmSize = null;
 let choreoTimers = [];
 // Records in flight between the rack and the platter (see flyRecord).
 let recordFlights = [];
-// The title card sinking out of (or rising back into) its window on a record change.
-let plateMotion = null;
 function choreoTimeout(fn, ms) {
   choreoTimers.push(setTimeout(fn, ms));
 }
@@ -131,13 +130,9 @@ function finishRecordFlights(land = true) {
 function cancelChoreography() {
   document.querySelectorAll(".tonearm.is-lifted").forEach((arm) => arm.classList.remove("is-lifted"));
   finishRecordFlights(false);
-  plateMotion?.cancel();
-  plateMotion = null;
   choreoTimers.forEach(clearTimeout);
   choreoTimers = [];
   const cardEl = document.getElementById('art-card');
-  const titleEl = document.querySelector('.div-playing-title');
-  const artistEl = document.querySelector('.div-playing-artist');
   if (cardEl) cardEl.classList.remove('record-arrive', 'fade-swap');
   if (cardEl) cardEl.style.removeProperty("opacity");
   if (cardEl) cardEl.style.removeProperty("transition");
@@ -145,9 +140,6 @@ function cancelChoreography() {
   document.querySelector("#next-record .is-unsleeved")?.classList.remove("is-unsleeved");
   holdNextSlot(false);
   document.querySelector(".history-item.is-sleeving")?.classList.remove("is-sleeving");
-  document.getElementById("player-metadata")?.style.removeProperty("opacity");
-  if (titleEl) titleEl.classList.remove('fade-swap-text', 'record-arrive');
-  if (artistEl) artistEl.classList.remove('fade-swap-text', 'record-arrive');
   if (tonearmChoreography) {
     const armEl = document.getElementById('tonearm');
     if (armEl) armEl.style.transition = ''; // restore play-time (linear) transition
@@ -173,14 +165,14 @@ function updateTonearm({ entry = false } = {}) {
     if (el.style.transform !== `rotate(${TONEARM_PARK_DEG}deg)`) parkTonearm(el);
     return;
   }
-  if (!fxOn() || tonearmChoreography) return;
+  if (tonearmChoreography) return;
   let angle = TONEARM_PARK_DEG;
   if (isPlaying) {
     let p = (performance.now() - songStartedAtPerf) / songDurationMs;
     p = p < 0 ? 0 : p > 1 ? 1 : p;
     angle = Number((p * TONEARM_SWEEP_DEG).toFixed(2));
   }
-  if (!entry) {
+  if (!entry || !fxOn()) {
     if (tonearmEntryFrame) cancelAnimationFrame(tonearmEntryFrame);
     tonearmEntryFrame = 0;
     el.classList.add("ready");
@@ -198,10 +190,6 @@ function updateTonearm({ entry = false } = {}) {
     el.style.transform = `rotate(${angle}deg)`;
   });
 }
-function formatTrackTime(ms) {
-  const seconds = Math.max(0, Math.floor((ms || 0) / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
 // Calibrate when effects are first shown, and again (force) whenever the deck resizes.
 function lockTonearmSize(force = false) {
   if ((fixedTonearmSize !== null && !force) || !fxOn()) return;
@@ -211,21 +199,10 @@ function lockTonearmSize(force = false) {
   document.getElementById("tonearm")?.style.setProperty("--tonearm-size", fixedTonearmSize);
 }
 requestAnimationFrame(() => lockTonearmSize());
-function updatePlainProgress() {
-  if (fxOn()) return;
-  const elapsed = songStartedAtPerf == null ? 0 : Math.max(0, Math.min(songDurationMs || 0, performance.now() - songStartedAtPerf));
-  const percent = songDurationMs ? elapsed / songDurationMs * 100 : 0;
-  const progress = document.getElementById("track-progress");
-  if (!progress) return;
-  progress.setAttribute("aria-valuenow", String(Math.round(percent)));
-  document.getElementById("track-progress-fill").style.width = `${percent}%`;
-  document.getElementById("track-elapsed").textContent = formatTrackTime(elapsed);
-  document.getElementById("track-duration").textContent = formatTrackTime(songDurationMs);
-}
 setInterval(() => {
-  updateTonearm();
-  updatePlainProgress();
-}, 500);
+  if (document.hidden || !songDurationMs) return;
+  if (isPlaying) updateTonearm();
+}, 1000);
 // Background tabs throttle the interval above to ~1/min, so snap the arm to the
 // right spot the instant we're refocused rather than waiting for the next tick.
 document.addEventListener("visibilitychange", () => {
@@ -234,7 +211,7 @@ document.addEventListener("visibilitychange", () => {
 
 // ---- Record spin engine (JS-driven so speed can ramp up/down and stop) ----
 const SPIN_FULL = 360 / 8000; // deg per ms → one revolution every 8s
-const SPIN_UP_MS = 700;       // spin-up ramp on play (also the audio start delay w/ fx)
+const SPIN_UP_MS = 700;       // spin-up ramp on play
 const EASE_OUT = (x) => 1 - (1 - x) * (1 - x); // decelerate into a stop
 const EASE_IN = (x) => x * x; // accelerate from a stop
 let spinEls = null;
@@ -430,22 +407,19 @@ function updateButtons() {
 
   if (isPlaying) {
     voteSkipBtn.disabled = songId === lastVotedSongId || !songId;
-    muteSongBtn.disabled = false;
+    muteSongBtn.disabled = !songId;
   } else {
     voteSkipBtn.disabled = true;
     muteSongBtn.disabled = true;
   }
-  // Mute icon + active highlight
-  const muted = audioStream.muted;
-  muteSongBtn.classList.toggle("active", muted && isPlaying);
-  muteSongBtn.querySelector(".mute-icon-on").style.display = muted ? "none" : "";
-  muteSongBtn.querySelector(".mute-icon-off").style.display = muted ? "" : "none";
+  muteSongBtn.classList.toggle("active", mutedSongId !== null);
 }
 
 function updatePlayUI() {
   buttonToggle.querySelector(".play-icon").style.display = isPlaying ? "none" : "";
   buttonToggle.querySelector(".stop-icon").style.display = isPlaying ? "" : "none";
   buttonToggle.title = isPlaying ? "Stop" : "Play";
+  document.getElementById("play-label").textContent = buttonToggle.title;
   document.body.classList.toggle("is-playing", isPlaying);
   ensureSpin();
   updateTonearm(); // swing the arm in on play / park it on pause, immediately
@@ -515,10 +489,14 @@ function resetVoteChallenge() {
   if (window.turnstile && turnstileVoteId !== null) turnstile.reset(turnstileVoteId);
 }
 
+let listenerName = storageGet("requesterName") || "";
+const savedVolume = Number(storageGet("volume") ?? 50);
+let volumeLevel = Number.isFinite(savedVolume) ? Math.max(0, Math.min(100, Math.round(savedVolume))) : 50;
+
 function pollServer() {
   if (!isPlaying) return;
 
-  const listenerName = storageGet("requesterName") || "";
+
   const userUUID = getOrCreateUUID();
 
   // Display screens have no slider, so report the URL-configured level instead
@@ -526,7 +504,7 @@ function pollServer() {
   const volume =
     DISPLAY_VOLUME !== null
       ? Math.round(DISPLAY_VOLUME)
-      : parseInt(storageGet("volume") ?? "50", 10);
+      : volumeLevel;
   // Kiosks still heartbeat so the admin panel can see and control them, but
   // the flag keeps them out of the "listening now" count — a screen in the
   // corner isn't a person.
@@ -559,11 +537,17 @@ function stopPolling() {
 }
 
 function fallbackToIcecast() {
+  if (!isPlaying) return;
+  const attempt = playbackAttempt;
   audioStream.pause();
   audioStream.removeAttribute('src');
   audioStream.load();
   audioStream.src = "https://icecast.sjh.at/jmm";
-  audioStream.play().catch(function(e) { console.warn("Icecast play failed:", e); });
+  audioStream.play().catch(() => {
+    if (attempt !== playbackAttempt || DISPLAY_MODE) return;
+    buttonStop();
+    showToast("Couldn’t play the stream. Try again.");
+  });
 }
 
 function icecastFallbackHandler() {
@@ -611,7 +595,13 @@ function playNativeHls() {
   audioStream.removeEventListener("error", icecastFallbackHandler);
   audioStream.src = HLS_STREAM_URL;
   audioStream.addEventListener("error", icecastFallbackHandler, { once: true });
-  audioStream.play().catch(function () {});
+  const attempt = playbackAttempt;
+  audioStream.play().catch(() => {
+    if (attempt === playbackAttempt && !DISPLAY_MODE && audioStream.getAttribute("src") === HLS_STREAM_URL) {
+      audioStream.removeEventListener("error", icecastFallbackHandler);
+      fallbackToIcecast();
+    }
+  });
 }
 
 function startHlsJs() {
@@ -622,16 +612,23 @@ function startHlsJs() {
     hlsInstance = null;
   }
   // Effects on: use hls.js so the analyser gets a clean, decodable signal.
-  hlsInstance = new Hls();
+  const instance = new Hls();
+  hlsInstance = instance;
   hlsInstance.loadSource(HLS_STREAM_URL);
   hlsInstance.attachMedia(audioStream);
 
   hlsInstance.once(Hls.Events.MANIFEST_PARSED, function () {
-    audioStream.play().catch(function (e) { console.warn("HLS play failed:", e); });
+    if (instance !== hlsInstance || !isPlaying) return;
+    audioStream.play().catch(() => {
+      if (instance === hlsInstance && !DISPLAY_MODE) {
+        buttonStop();
+        showToast("Couldn’t play the stream. Try again.");
+      }
+    });
   });
 
   hlsInstance.on(Hls.Events.ERROR, function (_event, data) {
-    if (data.fatal) {
+    if (data.fatal && instance === hlsInstance && isPlaying) {
       console.warn("HLS fatal error, falling back to Icecast", data);
       hlsFailed = true;
       hlsInstance.destroy();
@@ -642,6 +639,7 @@ function startHlsJs() {
 }
 
 function qualityUpdate() {
+  const attempt = ++playbackAttempt;
   // Clean up previous HLS instance
   if (hlsInstance) {
     hlsInstance.destroy();
@@ -651,6 +649,12 @@ function qualityUpdate() {
   const nativeHls = audioStream.canPlayType("application/vnd.apple.mpegurl");
 
   if (hlsFailed) {
+    fallbackToIcecast();
+    return;
+  }
+
+  if (nativeHls && !fxOn() && audioSource) {
+    // Native HLS can bypass Web Audio. Use the direct stream for gain control.
     fallbackToIcecast();
     return;
   }
@@ -665,13 +669,13 @@ function qualityUpdate() {
 
   loadHlsJs()
     .then(function () {
-      if (!isPlaying) return; // stopped while the script was downloading
+      if (attempt !== playbackAttempt) return;
       if (Hls.isSupported()) startHlsJs();
       else if (nativeHls) playNativeHls();
       else fallbackToIcecast();
     })
     .catch(function () {
-      if (!isPlaying) return;
+      if (attempt !== playbackAttempt) return;
       if (nativeHls) playNativeHls();
       else fallbackToIcecast();
     });
@@ -711,7 +715,6 @@ function connectAudioSource() {
     mixBus.connect(gainNode);              // gainNode = master volume
     gainNode.connect(audioContext.destination);
     audioStream.volume = 1.0;
-    initScratchWorklet();                  // async; scratch becomes available once loaded
   } catch (e) {
     console.warn('Audio source connection failed:', e);
   }
@@ -965,12 +968,8 @@ function releaseRecord(e) {
 
 function initRecordScratch() {
   const card = document.getElementById('art-card');
-  const link = document.getElementById('playing-link');
   if (!card) return;
   card.addEventListener('pointerdown', onRecordPointerDown);
-  // The record is not a link — it's only a scratch surface. Block any click
-  // navigation outright (a stray href, a scratch that ends as a tap, etc.).
-  if (link) link.addEventListener('click', (e) => { e.preventDefault(); }, true);
 }
 
 
@@ -993,7 +992,8 @@ function resizeBgCanvas() {
 function startBg() {
   if (bgRafId || document.body.classList.contains('no-bg-animation')) return;
   bgForceDraw = true; // canvas was cleared by stopBg — repaint on restart
-  drawBgLoop();
+  if (!bgCanvas) initBgCanvas();
+  drawBgLoop(performance.now());
 }
 
 function stopBg() {
@@ -1122,7 +1122,7 @@ function applyPendingMetadata() {
       stopCruise();
       if (spinRafId) cancelAnimationFrame(spinRafId);
       spinRafId = null;
-      spinAngle = waiting?.dataset.songid === data.songid ? Number(waiting.dataset.recordAngle) || 0 : 0;
+      spinAngle = fxOn() && waiting?.dataset.songid === data.songid ? Number(waiting.dataset.recordAngle) || 0 : 0;
       spinSpeed = 0;
       spinRampDur = 0;
       spinPrev = 0;
@@ -1133,15 +1133,6 @@ function applyPendingMetadata() {
       nextRecord?.replaceChildren();
       nextDeckPending = false;
       renderNextTrack(latestNextQueue);
-      // A card that slid out for the change drops back in with the new song.
-      if (plateMotion) {
-        plateMotion.cancel();
-        plateMotion = document.getElementById("title-plate").animate([
-          { transform: "translateY(110%)" },
-          { transform: "translateY(-4%)", offset: 0.75 },
-          { transform: "none" },
-        ], { duration: 650, easing: "ease-out" });
-      }
     }
     flushRecordTransfer(data.songid);
     displayedRecordSongId = data.songid;
@@ -1168,7 +1159,7 @@ function applyPendingMetadata() {
     }
     document.getElementById("playing-link").dataset.artReady = "true";
     titleEl.innerHTML  = createLink('https://open.spotify.com/track/', data.songid, data.song);
-    titleEl.title = data.song || ""; // the title card cuts long titles to one line
+    titleEl.title = data.song || "";
     artistEl.innerHTML = data.artist
       .map((a) => createLink('https://open.spotify.com/artist/', a.id, a.name))
       .join(', ');
@@ -1189,15 +1180,14 @@ function applyPendingMetadata() {
     if (land) {
       if (changesDeck) tonearmChoreography = false;
       updateTonearm({ entry: tonearmSongChanged });
-      if (changesDeck) startSpinRamp(isPlaying ? SPIN_FULL : 0, 1000, EASE_IN);
+      if (changesDeck && fxOn()) startSpinRamp(isPlaying ? SPIN_FULL : 0, 1000, EASE_IN);
     }
-    updatePlainProgress();
     if ('mediaSession' in navigator && data.song) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: data.song,
         artist: data.artist.map((a) => a.name).join(', '),
         album: data.albumid,
-        artwork: [{ src: imgSrc, sizes: '250x250', type: 'image/jpeg' }],
+        artwork: imgSrc ? [{ src: imgSrc }] : [],
       });
     }
   };
@@ -1211,15 +1201,9 @@ function applyPendingMetadata() {
   // changes) — abort it before starting this one.
   cancelChoreography();
 
-  // Lightweight mode: no record/arm — just cross-fade the art + text.
-  if (document.body.classList.contains('no-bg-animation')) {
-    const fadeTargets = [cardEl, document.getElementById("player-metadata")];
-    fadeTargets.forEach((el) => { el.style.opacity = "0"; });
-    choreoTimeout(() => {
-      if (data.songid !== latestMetadataSongId || revision !== metadataRevision) return;
-      applyContent();
-      fadeTargets.forEach((el) => { el.style.opacity = ""; });
-    }, 150);
+  // Static decks change directly without record flights.
+  if (!fxOn()) {
+    applyContent();
     return;
   }
 
@@ -1231,12 +1215,6 @@ function applyPendingMetadata() {
   tonearmChoreography = true;
   const outgoingArm = document.getElementById("tonearm");
   outgoingArm?.classList.add("is-lifted");
-  if (recordMotionEnabled()) {
-    plateMotion = document.getElementById("title-plate").animate(
-      [{ transform: "none" }, { transform: "translateY(110%)" }],
-      { duration: 450, easing: "ease-in", fill: "forwards" },
-    );
-  }
   choreoTimeout(() => {
     if (stale()) return;
     if (outgoingArm) outgoingArm.style.transform = `rotate(${TONEARM_PARK_DEG}deg)`;
@@ -1468,8 +1446,9 @@ function resizeVizCanvas() {
 
 function startViz() {
   if (vizRafId || document.body.classList.contains('no-bg-animation')) return;
+  if (!vizCanvas) initVizCanvas();
   vizCanvas.style.opacity = '1';
-  drawViz();
+  drawViz(performance.now());
 }
 
 function stopViz() {
@@ -1604,8 +1583,6 @@ function drawViz(timestamp) {
 
 // --- End Audio Visualizer ---
 
-initBgCanvas();
-initVizCanvas();
 initRecordScratch();
 
 // --- End Enhanced Background Effects ---
@@ -1616,21 +1593,12 @@ function togglePlay() {
   updatePlayUI();   // kicks off the spin-up ramp + tonearm swing
   updateButtons();
 
-  // Only build the Web Audio graph when the visualizer actually needs it. With
-  // effects off (most phones) the <audio> element plays natively — far lighter
-  // on the CPU. Volume then runs through audioStream.volume (see volumeSet).
-  if (fxOn()) {
+  // Some mobile browsers ignore media element volume. Route those through
+  // gain on the first user gesture, even when visual effects are off.
+  if (fxOn() || Math.abs(audioStream.volume - currentGain) > 0.001 || gainNode) {
     enableAudioGraph();
-    // Hold the audio until the record has spun up and the arm has dropped into
-    // place — like lowering the needle on a platter that's already at speed.
-    if (audioStartTimer) clearTimeout(audioStartTimer);
-    audioStartTimer = setTimeout(function () {
-      audioStartTimer = null;
-      if (isPlaying) qualityUpdate();
-    }, SPIN_UP_MS);
-  } else {
-    qualityUpdate();
   }
+  qualityUpdate();
 }
 
 // Lazily route the <audio> element through Web Audio (analyser + gain) for the
@@ -1639,22 +1607,27 @@ function enableAudioGraph() {
   initAudioContext();
   connectAudioSource();
   if (audioContext.state === 'suspended') audioContext.resume();
-  startViz();
+  if (fxOn()) {
+    initScratchWorklet();
+    startViz();
+  }
 }
 
 function buttonStop() {
-  if (audioStartTimer) { clearTimeout(audioStartTimer); audioStartTimer = null; }
-  audioStream.pause();
-  audioStream.currentTime = 0;
   isPlaying = false;
+  playbackAttempt++;
+  audioStream.removeEventListener("error", icecastFallbackHandler);
+  hlsInstance?.destroy();
+  hlsInstance = null;
+  audioStream.pause();
+  audioStream.removeAttribute("src");
+  audioStream.load();
   releaseRecord();
   stopPolling();
   updatePlayUI();
   updateButtons();
   stopViz();
-  // Abort any in-flight song-change sequence — don't leave the background
-  // dimmed or the arm mid-swing.
-  cancelChoreography();
+  audioContext?.suspend().catch(() => {});
 }
 
 // Apply an output gain (0–1). Safe to call before the Web Audio graph exists —
@@ -1669,6 +1642,7 @@ function applyGain(gain) {
 }
 
 function volumeSet(val) {
+  volumeLevel = val;
   applyGain(scaleVolume(val) / 100);
   storageSet("volume", val);
   setVolumeUI(val);
@@ -1679,6 +1653,7 @@ function setVolumeUI(val) {
   const thumb = document.getElementById("vol-thumb");
   const track = document.getElementById("vol-track");
   const pct = Math.max(0, Math.min(100, val));
+  document.getElementById("volume-value").textContent = pct + "%";
   if (fill) fill.style.width = pct + "%";
   if (thumb) thumb.style.left = pct + "%";
   if (track) track.setAttribute("aria-valuenow", String(pct));
@@ -1716,7 +1691,7 @@ function setVolumeUI(val) {
 
   // Keyboard support (role="slider"): arrows nudge, Home/End jump.
   track.addEventListener("keydown", (e) => {
-    const current = parseInt(storageGet("volume") ?? "50", 10);
+    const current = volumeLevel;
     let next = null;
     if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = current - 5;
     else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = current + 5;
@@ -1863,8 +1838,7 @@ function handleMetadata(currentData) {
   updateSongId(currentData.songid);
 
   if (playingImage.src !== currentData.cover) {
-    // Preload new cover, extract colours, then kick off the wipe transition.
-    // The DOM update (image + text) is deferred until the wipe reaches the centre.
+    // Decode the incoming cover before changing the record.
     preloadImage(currentData.cover, function (img) {
       if (currentData.songid !== latestMetadataSongId || revision !== metadataRevision) return;
       if (!fxOn()) {
@@ -1925,7 +1899,7 @@ function escapeHtml(str) {
 }
 
 let lastHistoryTopId = null;
-let historyExpanded = false;
+let historyExpanded = true;
 let historyAgeTimer = null;
 function setHistoryExpanded(expanded) {
   historyExpanded = expanded;
@@ -2036,8 +2010,8 @@ function renderNextTrack(queue) {
     if (!track) { info.textContent = "Nothing queued"; return; }
     info.innerHTML = `<div class="next-track-title">${escapeHtml(track.song || "Unknown track")}</div><div class="next-track-artist">${escapeHtml((track.artist || []).map((artist) => artist.name).join(" · ") || "Unknown artist")}</div><div class="next-track-details">${escapeHtml([track.album, track.year].filter(Boolean).join(" · "))}</div>`;
   };
-  const fadeDuration = fxOn() ? 1500 : 150;
-  const shouldFade = !fxOn() || recordMotionEnabled();
+  const fadeDuration = 1500;
+  const shouldFade = recordMotionEnabled();
   const animateArrival = nextHasShownRecord && shouldFade;
   const current = container.querySelector(".history-item");
   if (track && current?.dataset.songid === track.songid && current.dataset.cover === (track.cover || "")) {
@@ -2207,14 +2181,14 @@ function renderHistory(history, animateUpdate = false) {
     return;
   }
   const keys = items.map(historyRecordKey).join("|");
-  if (!animateUpdate && keys === renderedHistoryKeys && !historyCrossfade) {
+  if (!animateUpdate && keys === renderedHistoryKeys) {
     updateHistoryAges();
     return;
   }
   finishHistoryMotion();
-  const previous = [...list.children].map((node) => ({
+  const previous = historyMotionEnabled() ? [...list.children].map((node) => ({
     key: node.dataset.historyKey, rect: node.getBoundingClientRect(), node: node.cloneNode(true),
-  }));
+  })) : [];
   panel.style.display = items.length ? "" : "none";
   setHistoryExpanded(historyExpanded);
 
@@ -2223,41 +2197,11 @@ function renderHistory(history, animateUpdate = false) {
     || (renderedHistoryKeys !== null && keys !== renderedHistoryKeys);
   lastHistoryTopId = newTopId;
 
-  // Without record motion the list cross-fades: out, swap, then back in.
-  if ((animateUpdate || isNew) && previous.length && !historyMotionEnabled()) {
-    crossfadeHistory(list, () => fillHistoryList(list, items, keys));
-    return;
-  }
-  if (historyCrossfade) {
-    historyCrossfade.cancel();
-    historyCrossfade = null;
-    list.getAnimations().forEach((animation) => animation.cancel());
-  }
   fillHistoryList(list, items, keys);
   if (animateUpdate || isNew) animateHistorySlots(previous, list);
 }
 
 let renderedHistoryKeys = null;
-let historyCrossfade = null;
-function crossfadeHistory(list, swap) {
-  if (historyCrossfade) historyCrossfade.cancel();
-  const fade = { cancelled: false, cancel() { this.cancelled = true; } };
-  historyCrossfade = fade;
-  const from = getComputedStyle(list).opacity;
-  list.animate([{ opacity: from }, { opacity: 0 }], { duration: 220, easing: "ease-in", fill: "forwards" })
-    .finished.then(async () => {
-      if (fade.cancelled) return;
-      swap();
-      // Let the new covers decode so they fade in with their rows instead of popping in after.
-      const images = [...list.querySelectorAll(".history-art")].map((img) => img.decode().catch(() => {}));
-      await Promise.race([Promise.all(images), new Promise((resolve) => setTimeout(resolve, 400))]);
-      if (fade.cancelled) return;
-      list.getAnimations().forEach((animation) => animation.cancel());
-      await list.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: "ease-out" }).finished.catch(() => {});
-      if (historyCrossfade === fade) historyCrossfade = null;
-    }, () => {});
-}
-
 function fillHistoryList(list, items, keys) {
   renderedHistoryKeys = keys;
   // Carry already-loaded covers into the rebuilt rows so they never blank and reload.
@@ -2549,7 +2493,7 @@ function applyAccentVars(primary) {
 }
 
 // Live input mode: the API's "source" event says the stream is the live input
-// alone (Spotify idle). The player fades out (global.css) and the visualizer
+// alone (Spotify idle). The track details are hidden and the visualizer
 // fades to the default accent. The next record's palette replaces it as usual.
 const LIVE_INPUT_COLOR = { r: 224, g: 122, b: 63 }; // --accent default in global.css
 let liveInput = false;
@@ -2559,6 +2503,7 @@ function setLiveInput(live) {
   liveInput = live;
   document.body.classList.toggle("live-input", live);
   if (live) {
+    releaseRecord();
     pendingColors = { primary: { ...LIVE_INPUT_COLOR }, presence: { ...LIVE_INPUT_COLOR } };
     applyPendingColors();
   }
@@ -2622,6 +2567,7 @@ function migrateBgAnimationCookie() {
 // actual performance with the real workload instead of guessing from specs
 // (browsers don't expose enough hardware detail to judge "grunt" reliably).
 function shouldEnableAnimations() {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData) return false;
   // Phones/tablets. userAgentData.mobile covers Chromium; the UA pattern covers
   // the rest. iPadOS in desktop mode reports a Mac user agent, so it is caught
   // by the Mac check plus a touch-point count (real Macs report none).
@@ -2631,7 +2577,7 @@ function shouldEnableAnimations() {
   if (isMacLike && navigator.maxTouchPoints > 1) return false;
 
   // Only rule out genuinely low-end machines.
-  if (navigator.hardwareConcurrency && navigator.hardwareConcurrency < 4) return false;
+  if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) return false;
   if (navigator.deviceMemory && navigator.deviceMemory < 4) return false;
 
   return true;
@@ -2642,6 +2588,7 @@ function updateToggleButton() {
   if (!btn) return;
   const isOff = document.body.classList.contains('no-bg-animation');
   btn.classList.toggle('active', !isOff);
+  btn.setAttribute('aria-pressed', String(!isOff));
   btn.title = isOff ? 'Background effects: off' : 'Background effects: on';
 }
 
@@ -2660,9 +2607,9 @@ function toggleBgAnimation() {
   // User made an explicit choice — stop second-guessing their hardware
   perfWatchDone = true;
   updateToggleButton();
-  updatePlainProgress();
   refreshVisualMetadata();
   if (isOff) {
+    releaseRecord();
     stopBg();
     stopViz();
   } else {
@@ -2910,7 +2857,7 @@ document.addEventListener("keydown", (e) => {
   }
   // Space = play/stop, but never while typing, on a focused control (buttons
   // and the slider handle Space/keys themselves), or with a modal open.
-  if (e.code === "Space") {
+  if (e.code === "Space" && !e.repeat) {
     const t = e.target;
     if (
       t &&
@@ -2952,6 +2899,7 @@ document.addEventListener("DOMContentLoaded", function () {
     audioStream.muted = true;
     togglePlay();
     const nudge = setInterval(() => {
+      if (!isPlaying) { clearInterval(nudge); return; }
       if (audioContext && audioContext.state === "suspended") audioContext.resume();
       if (audioStream.paused) audioStream.play().catch(() => {});
       const running = !audioStream.paused &&
@@ -2968,7 +2916,7 @@ document.addEventListener("DOMContentLoaded", function () {
       document.addEventListener(ev, () => {
         if (audioContext && audioContext.state === "suspended") audioContext.resume();
         audioStream.muted = false;
-        if (audioStream.paused) togglePlay();
+        if (isPlaying && audioStream.paused) togglePlay();
       }, { once: true })
     );
   }
@@ -2976,24 +2924,14 @@ document.addEventListener("DOMContentLoaded", function () {
   // Ensure a UUID exists for this device on first load
   getOrCreateUUID();
 
-  // Load the saved requester name
-  const savedName = storageGet("requesterName");
-  if (savedName) requesterNameInput.value = savedName;
 
-  // Volume slider: desktop shows it, mobile relies on hardware volume, display
-  // mode takes its level from the URL (see DISPLAY_VOLUME).
-  const isMobileUA = navigator.userAgent.toLowerCase().match(/mobile/i);
+  requesterNameInput.value = listenerName;
+
   if (DISPLAY_VOLUME !== null) {
-    document.getElementById("div-volume").style.display = "none";
     applyGain(DISPLAY_VOLUME / 100);
-  } else if (isMobileUA) {
-    document.getElementById("div-volume").style.display = "none";
-    audioStream.volume = 1.0;
   } else {
-    const volumeStored = storageGet("volume");
-    const v = volumeStored != null ? parseInt(volumeStored, 10) : 50;
-    setVolumeUI(v);
-    volumeSet(v);
+    applyGain(scaleVolume(volumeLevel) / 100);
+    setVolumeUI(volumeLevel);
   }
 
   function debounce(func, wait) {
@@ -3021,7 +2959,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // Require a name before searching
     if (!requesterNameInput.value.trim()) {
       searchResults.innerHTML =
-        '<div class="results-msg">Enter your name first to search.</div>';
+        '<div class="results-msg">Enter your nickname first to search.</div>';
       return;
     }
 
@@ -3116,7 +3054,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
       const requesterName = requesterNameInput.value.trim();
       if (!requesterName) {
-        showToast("Please enter your name first");
+        showToast("Please enter your nickname first");
         backToRequest();
         return;
       }
@@ -3125,18 +3063,15 @@ document.addEventListener("DOMContentLoaded", function () {
       this.disabled = true;
       this.innerHTML = '<span class="spinner"></span> Sending…';
 
-      // Persist the name for future requests
-      storageSet("requesterName", requesterName);
-
       // Stop the Spotify preview before sending the request
       stopSpotifyPreview();
 
       const submissionId =
-        Date.now() + "-" + Math.random().toString(36).substr(2, 9);
-      requestSong(selectedSongData.id, submissionId);
+        Date.now() + "-" + Math.random().toString(36).slice(2, 11);
+      requestSong(selectedSongData.id, submissionId, requesterName);
     });
 
-  function requestSong(uri, submissionId) {
+  function requestSong(uri, submissionId, requesterName) {
     const confirmBtn = document.getElementById("confirmRequestBtn");
     const turnstileToken = confirmBtn.dataset.turnstileToken;
     if (!turnstileToken) {
@@ -3145,7 +3080,9 @@ document.addEventListener("DOMContentLoaded", function () {
       confirmBtn.innerHTML = "Request";
       return;
     }
-    const requesterName = requesterNameInput.value.trim();
+    listenerName = requesterName;
+    storageSet("requesterName", requesterName);
+    pollServer();
 
     fetch(API_BASE + "/request", {
       method: "POST",
@@ -3238,12 +3175,7 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 });
 
-audioStream.addEventListener("ended", function () {
-  isPlaying = false;
-  releaseRecord();
-  stopPolling();
-  updatePlayUI();
-});
+audioStream.addEventListener("ended", buttonStop);
 
 document
   .getElementById("muteSongBtn")
