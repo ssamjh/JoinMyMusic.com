@@ -200,11 +200,13 @@ live. After editing `processing.liq`, `audio.yml` or `spotify.yml`, run
   material and holds it during silence, so quiet passages and pauses aren't pumped up.
   Its rates, range and thresholds are named settings at the top of the AGC section.
 - The processor is an FFmpeg process that runs the five-band broadcast chain from
-  `processing.ffmpeg`: phase rotator, noise gate, compressor, rumble filter and EQ,
-  de-esser, five-band processing (mono bass, a slow leveller, then compression and
-  limiting per band), and a final soft clipper and oversampled limiter. The processor
-  restores the 12 dB of link headroom before processing. Each band uses 2:1 slow
-  levelling and 3:1 compression. The limiter runs at 4× the sample rate with a
+  `processing.ffmpeg`: phase rotator, noise gate, wideband compressor,
+  rumble filter, EQ, five-band processing, soft clipper and oversampled limiter.
+  The processor restores the 12 dB of link headroom before processing. A 100 Hz
+  high-pass filter on the compressor detector reduces bass-driven gain changes.
+  Bass below 100 Hz is mono. All bands use 3:1 compression and peak limiting.
+  The 400-1600 Hz band skips the 2:1 slow levelling used on the other bands.
+  The final limiter runs at 4× the sample rate with a
   -1.7 dBFS ceiling to leave room for peak growth during AAC encoding. The processor
   sends floating-point samples to the encoder.
 - The encoder is a second FFmpeg process that runs for the life of the service. It

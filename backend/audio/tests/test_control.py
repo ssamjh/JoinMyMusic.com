@@ -29,7 +29,7 @@ PROCESSING = ROOT / "config" / "processing.ffmpeg"
 # Makeup gain and wide-band ratio as set in processing.ffmpeg, so retuning the file does not break these tests.
 _PROCESSING_TEXT = PROCESSING.read_text(encoding="utf-8")
 MAKEUP_DB = float(re.search(r"volume@makeup=(-?[\d.]+)dB", _PROCESSING_TEXT).group(1))
-WIDE_RATIO = float(re.search(r"acompressor@wide=threshold=[^:]+:ratio=([\d.]+)", _PROCESSING_TEXT).group(1))
+WIDE_RATIO = float(re.search(r"sidechaincompress@wide=threshold=[^:]+:ratio=([\d.]+)", _PROCESSING_TEXT).group(1))
 sys.path.insert(0, str(SCRIPTS))
 import control  # noqa: E402
 import run as runtime  # noqa: E402
@@ -64,7 +64,7 @@ HELP = {
 
 
 def static_options(name: str) -> list[OptionInfo]:
-    return HELP.get(name, [])
+    return HELP.get("acompressor" if name == "sidechaincompress" else name, [])
 
 
 def processing_graph() -> str:
@@ -106,9 +106,9 @@ class GraphParsingTest(unittest.TestCase):
 
     def test_every_adjustable_filter_is_named_and_unnamed_ones_are_not(self):
         expected = {
-            "allpass@rotate1", "allpass@rotate2", "agate@gate", "acompressor@wide", "highpass@rumble1",
-            "highpass@rumble2", "equalizer@sub", "equalizer@air", "treble@shelf", "adynamicequalizer@deess",
-            "acompressor@band0slow", "acompressor@band1slow", "acompressor@band2slow", "acompressor@band3slow",
+            "allpass@rotate1", "allpass@rotate2", "agate@gate", "sidechaincompress@wide", "highpass@rumble1",
+            "highpass@rumble2", "equalizer@sub", "equalizer@air", "treble@shelf",
+            "acompressor@band0slow", "acompressor@band1slow", "acompressor@band3slow",
             "acompressor@band4slow", "acompressor@band0", "acompressor@band1", "acompressor@band2", "acompressor@band3", "acompressor@band4",
             "asoftclip@band0clip", "alimiter@band0lim", "alimiter@band1lim", "alimiter@band2lim",
             "alimiter@band3lim", "alimiter@band4lim", "volume@band0gain", "volume@band1gain",
@@ -171,10 +171,10 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(substitute_values(source, static_options, values), source.rstrip("\n") + "\n")
 
         values[("volume@makeup", "volume")] = 10 ** (9 / 20)
-        values[("acompressor@wide", "ratio")] = 2.5
+        values[("sidechaincompress@wide", "ratio")] = 2.5
         text = substitute_values(source, static_options, values)
         self.assertIn("volume@makeup=9dB,asoftclip@clip=", text)
-        self.assertIn("acompressor@wide=threshold=0.316:ratio=2.5:", text)
+        self.assertIn("sidechaincompress@wide=threshold=0.316:ratio=2.5:", text)
         self.assertIn("volume=12dB", text)  # unnamed headroom stage is not touched
         self.assertEqual(
             [line for line in text.splitlines() if line.startswith("#")],
@@ -468,12 +468,12 @@ class HttpApiTest(unittest.TestCase):
 
     def test_param_sends_the_command_and_echoes_the_value(self):
         status, payload = self.json_request(
-            "POST", "/api/param", {"target": "acompressor@wide", "name": "ratio", "value": 2.5}
+            "POST", "/api/param", {"target": "sidechaincompress@wide", "name": "ratio", "value": 2.5}
         )
         self.assertEqual((status, payload), (200, {"ok": True, "value": 2.5}))
-        self.assertEqual(self.transport.commands[-1], "acompressor@wide ratio 2.5")
+        self.assertEqual(self.transport.commands[-1], "sidechaincompress@wide ratio 2.5")
         _, state = self.json_request("GET", "/api/state")
-        wide = next(item for item in state["filters"] if item["id"] == "acompressor@wide")
+        wide = next(item for item in state["filters"] if item["id"] == "sidechaincompress@wide")
         self.assertEqual(next(p for p in wide["params"] if p["name"] == "ratio")["value"], 2.5)
 
     def test_volume_is_linear_on_the_wire(self):
@@ -483,17 +483,17 @@ class HttpApiTest(unittest.TestCase):
     def test_invalid_requests_are_rejected_before_reaching_ffmpeg(self):
         cases = [
             {"target": "nope@x", "name": "ratio", "value": 2},
-            {"target": "acompressor@wide", "name": "nosuch", "value": 2},
+            {"target": "sidechaincompress@wide", "name": "nosuch", "value": 2},
             {"target": "asoftclip@clip", "name": "oversample", "value": 2},
-            {"target": "acompressor@wide", "name": "ratio", "value": "2"},
-            {"target": "acompressor@wide", "name": "ratio", "value": True},
+            {"target": "sidechaincompress@wide", "name": "ratio", "value": "2"},
+            {"target": "sidechaincompress@wide", "name": "ratio", "value": True},
         ]
         for body in cases:
             with self.subTest(body=body):
                 status, payload = self.json_request("POST", "/api/param", body)
                 self.assertEqual(status, 400)
                 self.assertIn("error", payload)
-        status, _, _ = self.request("POST", "/api/param", raw=b'{"target":"acompressor@wide","name":"ratio","value":NaN}')
+        status, _, _ = self.request("POST", "/api/param", raw=b'{"target":"sidechaincompress@wide","name":"ratio","value":NaN}')
         self.assertEqual(status, 400)
         self.assertEqual(self.transport.commands, [])
 
@@ -508,11 +508,11 @@ class HttpApiTest(unittest.TestCase):
 
     def test_ffmpeg_rejection_is_409_and_silence_is_503(self):
         self.transport.reply = "38 Function not implemented"
-        status, payload = self.json_request("POST", "/api/param", {"target": "acompressor@wide", "name": "ratio", "value": 2})
+        status, payload = self.json_request("POST", "/api/param", {"target": "sidechaincompress@wide", "name": "ratio", "value": 2})
         self.assertEqual(status, 409)
         self.assertIn("rejected", payload["error"])
         self.transport.reply, self.transport.error = "0 Success", True
-        status, payload = self.json_request("POST", "/api/param", {"target": "acompressor@wide", "name": "ratio", "value": 2})
+        status, payload = self.json_request("POST", "/api/param", {"target": "sidechaincompress@wide", "name": "ratio", "value": 2})
         self.assertEqual(status, 503)
 
     def test_bypass_and_reset(self):
@@ -520,23 +520,23 @@ class HttpApiTest(unittest.TestCase):
         self.assertEqual((status, state["bypass"]), (200, True))
         self.assertEqual(self.transport.commands[-2:], ["volume@jmm_wet volume 0", "volume@jmm_dry volume 1"])
 
-        self.json_request("POST", "/api/param", {"target": "acompressor@wide", "name": "ratio", "value": 2.5})
+        self.json_request("POST", "/api/param", {"target": "sidechaincompress@wide", "name": "ratio", "value": 2.5})
         self.transport.commands.clear()
         status, state = self.json_request("POST", "/api/reset")
         self.assertEqual(status, 200)
         self.assertFalse(state["bypass"])
-        self.assertIn(f"acompressor@wide ratio {WIDE_RATIO:g}", self.transport.commands)
+        self.assertIn(f"sidechaincompress@wide ratio {WIDE_RATIO:g}", self.transport.commands)
         self.assertEqual(self.transport.commands[-2:], ["volume@jmm_wet volume 1", "volume@jmm_dry volume 0"])
-        wide = next(item for item in state["filters"] if item["id"] == "acompressor@wide")
+        wide = next(item for item in state["filters"] if item["id"] == "sidechaincompress@wide")
         self.assertEqual(next(p for p in wide["params"] if p["name"] == "ratio")["value"], WIDE_RATIO)
 
     def test_export_writes_live_values_into_the_file(self):
-        self.json_request("POST", "/api/param", {"target": "acompressor@wide", "name": "ratio", "value": 2.5})
+        self.json_request("POST", "/api/param", {"target": "sidechaincompress@wide", "name": "ratio", "value": 2.5})
         status, content_type, data = self.request("GET", "/api/export")
         self.assertEqual(status, 200)
         self.assertTrue(content_type.startswith("text/plain"))
         text = data.decode("utf-8")
-        self.assertIn("acompressor@wide=threshold=0.316:ratio=2.5:", text)
+        self.assertIn("sidechaincompress@wide=threshold=0.316:ratio=2.5:", text)
         self.assertIn("# Noise gate:", text)
 
     def test_meters_stream_columns_as_sse(self):
@@ -662,7 +662,7 @@ class LiveFFmpegTest(unittest.TestCase):
                     time.sleep(0.2)
             self.assertTrue(live.state()["bypass"])
             live.set_bypass(False)
-            self.assertEqual(live.set_param("acompressor@wide", "ratio", 2.5), 2.5)
+            self.assertEqual(live.set_param("sidechaincompress@wide", "ratio", 2.5), 2.5)
             self.assertEqual(live.set_param("volume@makeup", "volume", 1.5), 1.5)
             self.assertEqual(live.set_param("equalizer@sub", "g", 2), 2.0)
             with self.assertRaises(control.ApiError) as rejected:

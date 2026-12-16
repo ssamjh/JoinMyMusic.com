@@ -38,14 +38,14 @@ HELP = {
 
 
 def static_options(name: str) -> list[OptionInfo]:
-    return HELP.get(name, [])
+    return HELP.get("acompressor" if name == "sidechaincompress" else name, [])
 
 
 def processing_source() -> str:
     return PROCESSING.read_text(encoding="utf-8")
 
 
-WIDE_RATIO = re.compile(r"(acompressor@wide=threshold=[^:]+:ratio=)([\d.]+)")
+WIDE_RATIO = re.compile(r"(sidechaincompress@wide=threshold=[^:]+:ratio=)([\d.]+)")
 
 
 def edited(source: str, old: str, new: str) -> str:
@@ -55,7 +55,7 @@ def edited(source: str, old: str, new: str) -> str:
 
 def with_ratio(source: str, ratio: str = "2.5") -> str:
     """The source with the wide compressor ratio set to ratio, whatever value processing.ffmpeg holds."""
-    assert WIDE_RATIO.search(source), "acompressor@wide ratio is missing from processing.ffmpeg"
+    assert WIDE_RATIO.search(source), "sidechaincompress@wide ratio is missing from processing.ffmpeg"
     return WIDE_RATIO.sub(lambda match: match.group(1) + ratio, source, count=1)
 
 
@@ -196,7 +196,7 @@ class GraphControllerTest(unittest.TestCase):
         _, warmup, crossfade = bridge.offers[-1]
         self.assertEqual((warmup, crossfade), (44_100, B.CROSSFADE_FRAMES))
         filters = {item["id"]: item for item in session.live.state()["filters"]}
-        ratio = next(p["value"] for p in filters["acompressor@wide"]["params"] if p["name"] == "ratio")
+        ratio = next(p["value"] for p in filters["sidechaincompress@wide"]["params"] if p["name"] == "ratio")
         self.assertEqual(ratio, 2.5, "live values must follow the new graph")
 
     def test_invalid_graph_is_refused_and_the_running_text_stays(self):
@@ -218,7 +218,7 @@ class GraphControllerTest(unittest.TestCase):
             controller.apply("[1:a:0]anull[proc]")
         self.assertEqual(refused.exception.status, 400)
         with self.assertRaises(ApiError) as duplicate:
-            controller.apply(self.source + "\n[0:a:0]anull,acompressor@wide=ratio=2[x];")
+            controller.apply(self.source + "\n[0:a:0]anull,sidechaincompress@wide=ratio=2[x];")
         self.assertEqual(duplicate.exception.status, 400)
 
     def test_swap_while_another_runs_is_409(self):
@@ -267,7 +267,7 @@ class GraphControllerTest(unittest.TestCase):
         controller, bridge, session = self.started()
         controller.apply(with_ratio(self.source))
         session.live.attach(FakeTransport())
-        live_value = session.live.set_param("acompressor@wide", "ratio", 1.75)
+        live_value = session.live.set_param("sidechaincompress@wide", "ratio", 1.75)
         self.assertEqual(live_value, 1.75)
         offers = len(bridge.offers)
         active = bridge.offers[-1][0]
